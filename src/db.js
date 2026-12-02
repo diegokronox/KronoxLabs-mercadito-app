@@ -11,7 +11,7 @@ db.version(1).stores({
   cola_sync:   '++id, negocio, tipo, enviado'
 })
 
-db.version(2).stores({
+db.version(3).stores({
   productos:   '++id, negocio, n, cat',
   ventas:      '++id, negocio, date, status, empleadoId',
   facturas:    '++id, negocio, date',
@@ -20,6 +20,7 @@ db.version(2).stores({
   cola_sync:   '++id, negocio, tipo, enviado',
   empleados:   '++id, negocio, nombre, activo',
   cierres:     '++id, negocio, empleadoId, fecha'
+  config:      '++id, negocio, clave'
 })
 
 export const NEGOCIO   = 'mercaito'
