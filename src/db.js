@@ -19,7 +19,7 @@ db.version(3).stores({
   auditoria:   '++id, negocio',
   cola_sync:   '++id, negocio, tipo, enviado',
   empleados:   '++id, negocio, nombre, activo',
-  cierres:     '++id, negocio, empleadoId, fecha'
+  cierres:     '++id, negocio, empleadoId, fecha',
   config:      '++id, negocio, clave'
 })
 
