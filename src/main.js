@@ -822,10 +822,11 @@ async function renderReports() {
   $('rep-units').textContent   = units
   const cash     = ss.reduce((a,s) => a + (s.cashAmount     ?? (s.method==='cash'     ? s.total : 0)), 0)
   const transfer = ss.reduce((a,s) => a + (s.transferAmount ?? (s.method==='transfer' ? s.total : 0)), 0)
-  const maxPay   = Math.max(cash, transfer, 1)
-  $('rep-pay').innerHTML = [['Efectivo',cash],['Transferencia',transfer]].map(x => `
-  <div class="report-row"><span>${x[0]}</span><b>${money(x[1])}</b></div>
-  <div class="bar" style="margin:0 0 14px"><span style="width:${x[1]/maxPay*100}%"></span></div>`).join('')
+  const mixed    = ss.reduce((a,s) => a + (s.method==='mixed' ? s.total : 0), 0)
+  const maxPay   = Math.max(cash, transfer, mixed, 1)
+  $('rep-pay').innerHTML = [['Efectivo',cash],['Transferencia',transfer],['Mixto',mixed]].map(x => `
+    <div class="report-row"><span>${x[0]}</span><b>${money(x[1])}</b></div>
+    <div class="bar" style="margin:0 0 14px"><span style="width:${x[1]/maxPay*100}%"></span></div>`).join('')
   const top = {}
   ss.forEach(s => s.items.forEach(i => top[i.n] = (top[i.n] || 0) + i.qty))
   const ranked = Object.entries(top).sort((a,b) => b[1]-a[1]).slice(0,6)
@@ -900,9 +901,35 @@ function exportReport() {
   download(rows.join('\n'), 'reporte_ventas.csv', 'text/csv'); toast('Reporte exportado')
 }
 
+// ── CONFIGURACION DE SALARIOS ──────────────────────────────────────────
+let salaryPct = 4
+
+async function loadConfig() {
+  const cfg = await db.config.where({ negocio: NEGOCIO, clave: 'salaryPct' }).first()
+  if (cfg) salaryPct = cfg.valor
+}
+
+async function saveSalaryPct(pct) {
+  pct = Number(pct)
+  if (!pct || pct <= 0 || pct > 100) { toast('Porcentaje no válido', false); return }
+  const cfg = await db.config.where({ negocio: NEGOCIO, clave: 'salaryPct' }).first()
+  if (cfg) await db.config.update(cfg.id, { valor: pct })
+  else await db.config.add({ negocio: NEGOCIO, clave: 'salaryPct', valor: pct })
+  salaryPct = pct
+  renderConfigSalarios()
+  await registrarAudit('Configuración de salario', 'Nuevo porcentaje: ' + pct + '%')
+  toast('Porcentaje actualizado: ' + pct + '%')
+}
+
+function renderConfigSalarios() {
+  const el = $('config-sal-pct'); if (!el) return
+  el.textContent = salaryPct + '%'
+  const input = $('config-sal-input'); if (input) input.value = salaryPct
+}
+
 // ── CIERRE DEL DÍA ─────────────────────────────────────────────────────
 function calcSalary(total) {
-  return Math.round(total * 0.04)
+  return Math.round(total * (salaryPct / 100))
 }
 
 async function openCierreDia() {
@@ -938,7 +965,7 @@ async function openCierreDia() {
       <div class="stat s-blue"><label>Transferencias</label><strong>${money(transfer)}</strong></div>
     </div>
     <div style="margin-top:16px;padding:16px;background:var(--surface2);border-radius:12px;text-align:center">
-      <p style="color:var(--muted);margin-bottom:4px;font-size:13px">Tu salario de hoy</p>
+      <p style="color:var(--muted);margin-bottom:4px;font-size:13px">Tu salario de hoy (${salaryPct}%)</p>
       <strong style="font-size:28px;color:var(--green)">${money(salario)} CUP</strong>
       <p style="color:var(--muted);font-size:12px;margin-top:4px">Basado en ${money(total)} vendidos</p>
     </div>`
@@ -965,11 +992,12 @@ async function confirmarCierreDia() {
     totalVentas:    total,
     cantidadVentas: ss.length,
     salario,
+    pctSalario:     salaryPct,
     desglose:       { cash, transfer },
     timestamp:      Date.now()
   })
-  await registrarAudit('Cierre de día', `${emp.nombre} · Ventas: ${money(total)} · Salario: ${money(salario)} CUP`)
-  encolar({ tipo: 'cierre_dia', empleadoId: emp.id, empleadoNombre: emp.nombre, fecha: hoy, totalVentas: total, salario, desglose: { cash, transfer } })
+  await registrarAudit('Cierre de día', `${emp.nombre} · Ventas: ${money(total)} · Salario: ${money(salario)} CUP (${salaryPct}%)`)
+  encolar({ tipo: 'cierre_dia', empleadoId: emp.id, empleadoNombre: emp.nombre, fecha: hoy, totalVentas: total, salario, pctSalario: salaryPct, desglose: { cash, transfer } })
   closeModal('cierreDiaModal')
   toast('Cierre registrado — Salario: ' + money(salario) + ' CUP')
   renderAll()
@@ -1012,10 +1040,10 @@ function openEmpleadoModal(id = null) {
   if (id) {
     db.empleados.get(id).then(e => {
       if (!e) return
-      $('empleadoNombre').value     = e.nombre
-      $('empleadoTelefono').value   = e.telefono || ''
+      $('empleadoNombre').value      = e.nombre
+      $('empleadoTelefono').value    = e.telefono || ''
       $('empleadoFechaInicio').value = e.fechaInicio || ''
-      $('empleadoPin').value        = e.pin
+      $('empleadoPin').value         = e.pin
     })
   }
   openModal('empleadoModal')
@@ -1083,6 +1111,7 @@ async function renderEmpleados() {
           </td>
         </tr>`).join('')
     : '<tr><td colspan="6" class="empty">No hay empleados registrados.</td></tr>'
+  renderConfigSalarios()
 }
 
 // ── RENDER GENERAL ─────────────────────────────────────────────────────
@@ -1123,12 +1152,14 @@ Object.assign(window, {
   openEmpleadoModal, saveEmpleado, toggleEmpleado, deleteEmpleado, renderEmpleados,
   openCierreDia, confirmarCierreDia,
   renderMisSalarios,
+  saveSalaryPct, renderConfigSalarios,
 })
 
 // ── ARRANQUE ───────────────────────────────────────────────────────────
 ;(async () => {
   try {
     await cargarDatos()
+    await loadConfig()
   } catch (e) {
     console.error('Error al cargar datos:', e)
     toast('Error al cargar la base de datos', false)
