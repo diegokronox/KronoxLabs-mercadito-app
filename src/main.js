@@ -46,6 +46,7 @@ const TITLES = {
 let products=[], sales=[], purchases=[], issues=[], auditLog=[]
 let role='employee', currentPage='sale', cart=[], saleCat='Todos'
 let draftLines=[], payMethod='cash', editingSaleId=null, pinBuffer=''
+let globalMargin = 30
 
 // ── UTILS ──────────────────────────────────────────────────────────────
 const $       = id => document.getElementById(id)
@@ -634,16 +635,37 @@ function renderPurchases() {
 }
 
 function openPurchase() {
-  draftLines = []
+  draftLines  = []
+  globalMargin = 30
   $('supplier').value = ''; $('invoice').value = ''; $('purchaseDate').value = dateISO()
   $('newPurchaseProduct').value = ''; $('purchaseQty').value = 1
   $('purchaseCost').value = ''; $('purchasePrice').value = ''
+  if ($('globalMarginInput')) $('globalMarginInput').value = 30
   fillSelects(); renderPurchaseDraft(); openModal('purchaseModal')
+}
+
+function setGlobalMargin(pct) {
+  pct = Number(pct)
+  if (!pct || pct <= 0) { toast('Porcentaje no válido', false); return }
+  globalMargin = pct
+  if ($('globalMarginInput')) $('globalMarginInput').value = pct
+  draftLines = draftLines.map(l => ({
+    ...l,
+    price: Number((l.cost * (1 + pct / 100)).toFixed(2))
+  }))
+  renderPurchaseDraft()
+  toast('Margen global aplicado: ' + pct + '%')
 }
 
 function suggestPurchasePrice() {
   const c = Number($('purchaseCost').value || 0)
-  $('purchasePrice').value = c > 0 ? (c * 1.3).toFixed(2) : ''
+  $('purchasePrice').value = c > 0 ? (c * (1 + globalMargin / 100)).toFixed(2) : ''
+}
+
+function updateDraftLinePrice(index, newPrice) {
+  if (draftLines[index]) {
+    draftLines[index].price = Number(newPrice)
+  }
 }
 
 function addPurchaseLine() {
@@ -652,7 +674,9 @@ function addPurchaseLine() {
   const newName = $('newPurchaseProduct').value.trim()
   const qty     = Number($('purchaseQty').value)
   const cost    = Number($('purchaseCost').value)
-  const price   = $('purchasePrice').value === '' ? Number((cost * 1.3).toFixed(2)) : Number($('purchasePrice').value)
+  const price   = $('purchasePrice').value === ''
+    ? Number((cost * (1 + globalMargin / 100)).toFixed(2))
+    : Number($('purchasePrice').value)
   if ((!p && !newName) || qty <= 0 || $('purchaseCost').value === '' || cost < 0 || price < 0) {
     toast('Completa producto, cantidad y costo', false); return
   }
@@ -664,11 +688,18 @@ function addPurchaseLine() {
 
 function renderPurchaseDraft() {
   $('purchaseDraft').innerHTML = draftLines.map((l,i) => `
-    <div class="report-row">
-      <span>${l.name} · ${l.qty} × ${money(l.cost)}
+    <div class="report-row" style="align-items:center;gap:8px;flex-wrap:wrap">
+      <span style="flex:1;min-width:120px">
+        <b>${l.name}</b> · ${l.qty} × ${money(l.cost)}
         <button class="ico-btn del" style="margin-left:6px" onclick="draftLines.splice(${i},1);renderPurchaseDraft()">Quitar</button>
       </span>
-      <b>${money(l.qty * l.cost)}</b>
+      <div style="display:flex;align-items:center;gap:6px">
+        <small style="color:var(--muted);font-size:11px">Precio venta:</small>
+        <input class="field" type="number" min="0" step=".01" value="${l.price}"
+          style="width:90px;padding:4px 8px;font-size:13px"
+          oninput="updateDraftLinePrice(${i}, this.value)">
+      </div>
+      <b style="min-width:80px;text-align:right">${money(l.qty * l.cost)}</b>
     </div>`).join('') || '<div class="empty" style="padding:16px">Añade artículos de la factura.</div>'
   $('purchaseDraftTotal').textContent = money(draftLines.reduce((a,l) => a + l.qty * l.cost, 0))
 }
@@ -1147,6 +1178,7 @@ Object.assign(window, {
   openSaleEdit, updateEditSaleTotals, saveSaleEdit, showSaleChange,
   submitIssue, resolveIssue,
   openPurchase, addPurchaseLine, suggestPurchasePrice, savePurchase,
+  setGlobalMargin, updateDraftLinePrice,
   renderInventory, renderReports, renderIssues,
   openClose, calcDifference, exportClose, exportReport,
   openEmpleadoModal, saveEmpleado, toggleEmpleado, deleteEmpleado, renderEmpleados,
