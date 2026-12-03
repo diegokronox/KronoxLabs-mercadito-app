@@ -608,7 +608,8 @@ function renderPurchases() {
       <td class="td-muted">${p.date}</td><td class="td-strong">${p.invoice}</td><td>${p.supplier}</td>
       <td style="font-size:12px">${p.lines.map(l => l.name + ' ×' + l.qty).join(', ')}</td>
       <td class="td-price">${money(p.total)}</td>
-    </tr>`).join('') || '<tr><td colspan="5" class="empty">Sin facturas registradas.</td></tr>'
+      <td><button class="ico-btn del" onclick="deletePurchase(${p.id})">Eliminar</button></td>
+    </tr>`).join('') || '<tr><td colspan="6" class="empty">Sin facturas registradas.</td></tr>'
 }
 
 function openPurchase() {
@@ -766,6 +767,25 @@ async function savePurchase() {
   await registrarAudit('Factura registrada', invoice + ' · ' + supplier)
   await encolar('factura', purchase)
   closeModal('purchaseModal'); fillSelects(); renderAll(); toast('Factura registrada — inventario actualizado')
+}
+
+async function deletePurchase(id) {
+  const purchase = purchases.find(x => x.id === id)
+  if (!purchase) return
+  if (!confirm('¿Eliminar la factura ' + purchase.invoice + '? Se descontará el stock de los productos que entró.')) return
+  for (const l of purchase.lines) {
+    const p = l.id
+      ? products.find(x => x.id === l.id)
+      : products.find(x => x.n.toLowerCase() === l.name.toLowerCase())
+    if (p) {
+      p.stock = Math.max(0, p.stock - l.qty)
+      await db.productos.put(p)
+    }
+  }
+  await db.facturas.delete(id)
+  purchases = purchases.filter(x => x.id !== id)
+  await registrarAudit('Factura eliminada', purchase.invoice + ' · ' + purchase.supplier)
+  fillSelects(); renderAll(); toast('Factura eliminada — inventario ajustado')
 }
 
 function openSaleEdit(id) {
@@ -1172,7 +1192,7 @@ Object.assign(window, {
   setPayMethod, updateChange, checkout,
   openSaleEdit, updateEditSaleTotals, saveSaleEdit, showSaleChange,
   submitIssue, resolveIssue,
-  openPurchase, addPurchaseLine, suggestPurchasePrice, savePurchase,
+  openPurchase, addPurchaseLine, suggestPurchasePrice, savePurchase, deletePurchase,
   setGlobalMargin, removeDraftLine, updateDraftLineMargin, updateDraftLinePrice,
   renderInventory, renderReports, renderIssues,
   openClose, calcDifference, exportClose, exportReport,
