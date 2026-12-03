@@ -3,10 +3,8 @@ import { db } from './db.js'
 import { NEGOCIO, PIN_ADMIN, loginEmployee, getEmployee, logout } from './auth.js'
 import { encolar, intentarSync, actualizarIndicador } from './sync.js'
 
-// ── CATEGORIAS ─────────────────────────────────────────────────────────
 const CATS = ['Alimentos','Bebidas','Lácteos','Cárnicos','Aseo','Limpieza','Dulcería','Café','Bazar']
 
-// ── DATOS SEMILLA ──────────────────────────────────────────────────────
 const SEED = [
   {negocio:NEGOCIO,n:'Arroz',cat:'Alimentos',price:2.50,cost:1.70,stock:45,expiry:'2027-12-01'},
   {negocio:NEGOCIO,n:'Frijoles negros',cat:'Alimentos',price:3,cost:2.1,stock:30,expiry:'2027-11-15'},
@@ -20,7 +18,6 @@ const SEED = [
   {negocio:NEGOCIO,n:'Pasta de tomate',cat:'Alimentos',price:1.2,cost:.8,stock:40,expiry:'2027-11-01'},
 ]
 
-// ── NAVEGACION ─────────────────────────────────────────────────────────
 const ADMIN_NAV = [
   ['dashboard','Resumen','<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>'],
   ['inventory','Inventario','<svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>'],
@@ -42,20 +39,18 @@ const TITLES = {
   sale:'Nueva venta', history:'Mis ventas', empleados:'Empleados', salarios:'Mis salarios'
 }
 
-// ── ESTADO GLOBAL ──────────────────────────────────────────────────────
 let products=[], sales=[], purchases=[], issues=[], auditLog=[]
 let role='employee', currentPage='sale', cart=[], saleCat='Todos'
 let draftLines=[], payMethod='cash', editingSaleId=null, pinBuffer=''
 let globalMargin = 30
+let salaryPct = 4
 
-// ── UTILS ──────────────────────────────────────────────────────────────
 const $       = id => document.getElementById(id)
 const money   = n  => 'CUP ' + Number(n || 0).toFixed(2)
 const dateISO = () => new Date().toISOString().slice(0, 10)
 const nowTime = () => new Date().toLocaleTimeString('es', {hour:'2-digit', minute:'2-digit'})
 const stamp   = () => new Date().toLocaleString('es')
 
-// ── CARGA DE DATOS ─────────────────────────────────────────────────────
 async function cargarDatos() {
   products  = await db.productos.where('negocio').equals(NEGOCIO).toArray()
   if (!products.length) {
@@ -74,7 +69,6 @@ async function registrarAudit(action, detail) {
   auditLog.unshift(entry)
 }
 
-// ── TOAST ──────────────────────────────────────────────────────────────
 function toast(msg, ok=true) {
   $('toastMsg').textContent = msg
   const t = $('toast')
@@ -84,15 +78,11 @@ function toast(msg, ok=true) {
   window._toast = setTimeout(() => t.style.display = 'none', 2500)
 }
 
-// ── SIDEBAR ────────────────────────────────────────────────────────────
 function toggleSidebar() { $('sidebar').classList.toggle('open'); $('sidebarOverlay').classList.toggle('open') }
 function closeSidebar()  { $('sidebar').classList.remove('open'); $('sidebarOverlay').classList.remove('open') }
+function openModal(id)   { $(id).classList.add('open') }
+function closeModal(id)  { $(id).classList.remove('open') }
 
-// ── MODALS ─────────────────────────────────────────────────────────────
-function openModal(id)  { $(id).classList.add('open') }
-function closeModal(id) { $(id).classList.remove('open') }
-
-// ── PIN ────────────────────────────────────────────────────────────────
 let empPinBuffer = ''
 let selectedEmployeeId = null
 
@@ -186,7 +176,6 @@ async function checkEmpPin() {
   }
 }
 
-// ── ROLES ──────────────────────────────────────────────────────────────
 function activateAdmin() {
   role = 'admin'; currentPage = 'dashboard'
   $('roleTag').textContent = 'Administrador'
@@ -205,7 +194,6 @@ function activateEmployee(emp) {
 
 function switchToEmployee() { showRoleScreen() }
 
-// ── NAVEGACION ─────────────────────────────────────────────────────────
 function buildNav() {
   const list = role === 'admin' ? ADMIN_NAV : EMP_NAV
   $('nav').innerHTML = list.map(x => `
@@ -214,7 +202,7 @@ function buildNav() {
     </button>`).join('')
   if (role === 'admin') {
     $('nav').innerHTML += `
-    <button class="nav-btn" onclick="switchToEmployee()" style="margin-top:auto;border-top:1px solid #1E2A3D;padding-top:14px;margin-top:12px">
+    <button class="nav-btn" onclick="switchToEmployee()" style="border-top:1px solid #1E2A3D;padding-top:14px;margin-top:12px">
       <span class="dot"></span>
       <svg viewBox="0 0 24 24" style="width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
       <span>Vista empleado</span>
@@ -232,13 +220,11 @@ function showPage(p) {
   closeSidebar(); renderAll()
 }
 
-// ── HELPERS ────────────────────────────────────────────────────────────
 function todaySales()  { return sales.filter(s => s.date === dateISO() && s.status !== 'void') }
 function sum(arr)      { return arr.reduce((a, x) => a + x.total, 0) }
 function stockBadge(p) { return p.stock === 0 ? '<span class="badge bad">Agotado</span>' : p.stock <= 5 ? '<span class="badge warn">Stock bajo</span>' : '<span class="badge ok">Disponible</span>' }
 function methodBadge(m){ return m==='cash'?'<span class="badge ok">Efectivo</span>':m==='transfer'?'<span class="badge info">Transferencia</span>':'<span class="badge purple">Mixto</span>' }
 
-// ── DASHBOARD ──────────────────────────────────────────────────────────
 async function renderDashboard() {
   const ss = todaySales(), total = sum(ss)
   const cash     = ss.reduce((a,s) => a + (s.cashAmount     ?? (s.method==='cash'     ? s.total : 0)), 0)
@@ -250,7 +236,6 @@ async function renderDashboard() {
   $('a-products').textContent = products.length
   $('a-issues').textContent   = issues.filter(i => i.status === 'open').length
   $('a-stockvalue').textContent = money(products.reduce((a,p) => a + p.cost * p.stock, 0))
-
   const cierresHoy = await db.cierres.where({ negocio: NEGOCIO, fecha: dateISO() }).toArray()
   const empleadosActivos = await db.empleados.where({ negocio: NEGOCIO, activo: 1 }).toArray()
   const salHoy     = cierresHoy.reduce((a, c) => a + c.salario, 0)
@@ -287,7 +272,6 @@ async function renderDashboard() {
     : '<div class="empty">Sin alertas de inventario.</div>'
 }
 
-// ── INVENTARIO ─────────────────────────────────────────────────────────
 function renderInventory() {
   const q   = ($('adminSearch').value || '').toLowerCase()
   const cat = $('adminCat').value
@@ -357,7 +341,6 @@ async function deleteProduct(id) {
   fillSelects(); renderAll(); toast('Producto eliminado')
 }
 
-// ── PUNTO DE VENTA ─────────────────────────────────────────────────────
 function renderSaleCats() {
   $('saleCats').innerHTML = ['Todos', ...new Set(products.map(p => p.cat))].map(c => `
     <button class="tab${saleCat===c?' active':''}" onclick="saleCat='${c}';renderSaleCats();renderSaleProducts()">${c}</button>`).join('')
@@ -516,7 +499,6 @@ function showCobroModal(sale) {
   openModal('cobroModal')
 }
 
-// ── HISTORIAL EMPLEADO ─────────────────────────────────────────────────
 function renderEmployeeHistory() {
   const emp = getEmployee()
   const ss  = emp ? todaySales().filter(s => s.empleadoId === emp.id) : todaySales()
@@ -537,7 +519,6 @@ function renderEmployeeHistory() {
     </tr>`).join('') || '<tr><td colspan="6" class="empty">Sin ventas hoy.</td></tr>'
 }
 
-// ── MIS SALARIOS ───────────────────────────────────────────────────────
 async function renderMisSalarios() {
   const emp = getEmployee()
   if (!emp) return
@@ -551,16 +532,13 @@ async function renderMisSalarios() {
     const q = Math.floor(now.getMonth() / 3)
     return Math.floor(d.getMonth() / 3) === q && d.getFullYear() === now.getFullYear()
   }).sort((a, b) => b.fecha.localeCompare(a.fecha))
-
   const totalSalario = filtered.reduce((a, c) => a + c.salario, 0)
   const totalVentas  = filtered.reduce((a, c) => a + c.totalVentas, 0)
   const maxSalario   = filtered.length ? Math.max(...filtered.map(c => c.salario)) : 0
-
   $('sal-total').textContent  = money(totalSalario)
   $('sal-dias').textContent   = filtered.length
   $('sal-max').textContent    = money(maxSalario)
   $('sal-ventas').textContent = money(totalVentas)
-
   $('salariosRows').innerHTML = filtered.length
     ? filtered.map(c => `
         <tr>
@@ -574,7 +552,6 @@ async function renderMisSalarios() {
     : '<tr><td colspan="6" class="empty">Sin cierres en este período.</td></tr>'
 }
 
-// ── INCIDENCIAS ────────────────────────────────────────────────────────
 async function submitIssue() {
   const id   = Number($('issueProduct').value)
   const p    = products.find(x => x.id === id)
@@ -635,12 +612,13 @@ function renderPurchases() {
 }
 
 function openPurchase() {
-  draftLines  = []
+  draftLines   = []
   globalMargin = 30
   $('supplier').value = ''; $('invoice').value = ''; $('purchaseDate').value = dateISO()
   $('newPurchaseProduct').value = ''; $('purchaseQty').value = 1
   $('purchaseCost').value = ''; $('purchasePrice').value = ''
-  if ($('globalMarginInput')) $('globalMarginInput').value = 30
+  if ($('globalMarginInput')) $('globalMarginInput').value = ''
+  if ($('globalMarginLabel')) $('globalMarginLabel').textContent = ' (30%)'
   fillSelects(); renderPurchaseDraft(); openModal('purchaseModal')
 }
 
@@ -648,23 +626,57 @@ function setGlobalMargin(pct) {
   pct = Number(pct)
   if (!pct || pct <= 0) { toast('Porcentaje no válido', false); return }
   globalMargin = pct
+  if ($('globalMarginLabel')) $('globalMarginLabel').textContent = ' (' + pct + '%)'
   if ($('globalMarginInput')) $('globalMarginInput').value = pct
+  // Recalcular precio sugerido si hay costo escrito
+  const cost = Number($('purchaseCost')?.value || 0)
+  if (cost > 0 && $('purchasePrice')) {
+    $('purchasePrice').value = (cost * (1 + pct / 100)).toFixed(2)
+  }
+  // Recalcular precios de todas las líneas del borrador
   draftLines = draftLines.map(l => ({
     ...l,
+    margin: pct,
     price: Number((l.cost * (1 + pct / 100)).toFixed(2))
   }))
   renderPurchaseDraft()
-  toast('Margen global aplicado: ' + pct + '%')
+  toast('Margen aplicado: ' + pct + '%')
 }
 
 function suggestPurchasePrice() {
   const c = Number($('purchaseCost').value || 0)
-  $('purchasePrice').value = c > 0 ? (c * (1 + globalMargin / 100)).toFixed(2) : ''
+  if (c > 0 && $('purchasePrice')) {
+    $('purchasePrice').value = (c * (1 + globalMargin / 100)).toFixed(2)
+  }
+}
+
+function removeDraftLine(index) {
+  draftLines.splice(index, 1)
+  renderPurchaseDraft()
+}
+
+function updateDraftLineMargin(index, pct) {
+  pct = Number(pct)
+  if (!pct || pct <= 0) return
+  if (draftLines[index]) {
+    draftLines[index].margin = pct
+    draftLines[index].price  = Number((draftLines[index].cost * (1 + pct / 100)).toFixed(2))
+    // Actualizar el campo de precio en el DOM sin re-renderizar todo
+    const priceInput = document.querySelector(`.draft-price-input[data-index="${index}"]`)
+    if (priceInput) priceInput.value = draftLines[index].price
+  }
 }
 
 function updateDraftLinePrice(index, newPrice) {
   if (draftLines[index]) {
-    draftLines[index].price = Number(newPrice)
+    draftLines[index].price = Number(newPrice) || 0
+    // Recalcular el margen implícito para mostrarlo
+    const cost = draftLines[index].cost
+    if (cost > 0) {
+      const impliedMargin = ((draftLines[index].price / cost - 1) * 100).toFixed(1)
+      const marginInput = document.querySelector(`.draft-margin-input[data-index="${index}"]`)
+      if (marginInput) marginInput.value = impliedMargin
+    }
   }
 }
 
@@ -680,28 +692,50 @@ function addPurchaseLine() {
   if ((!p && !newName) || qty <= 0 || $('purchaseCost').value === '' || cost < 0 || price < 0) {
     toast('Completa producto, cantidad y costo', false); return
   }
-  draftLines.push({id:id||null, name:p?.n||newName, cat:p?.cat||$('purchaseCategory').value||'Alimentos', qty, cost, price})
+  draftLines.push({
+    id: id || null,
+    name: p?.n || newName,
+    cat: p?.cat || $('purchaseCategory').value || 'Alimentos',
+    qty, cost, price,
+    margin: globalMargin
+  })
   $('newPurchaseProduct').value = ''; $('purchaseQty').value = 1
   $('purchaseCost').value = ''; $('purchasePrice').value = ''
   renderPurchaseDraft()
 }
 
 function renderPurchaseDraft() {
-  $('purchaseDraft').innerHTML = draftLines.map((l,i) => `
-    <div class="report-row" style="align-items:center;gap:8px;flex-wrap:wrap">
-      <span style="flex:1;min-width:120px">
-        <b>${l.name}</b> · ${l.qty} × ${money(l.cost)}
-        <button class="ico-btn del" style="margin-left:6px" onclick="draftLines.splice(${i},1);renderPurchaseDraft()">Quitar</button>
-      </span>
-      <div style="display:flex;align-items:center;gap:6px">
-        <small style="color:var(--muted);font-size:11px">Precio venta:</small>
-        <input class="field" type="number" min="0" step=".01" value="${l.price}"
-          style="width:90px;padding:4px 8px;font-size:13px"
-          oninput="updateDraftLinePrice(${i}, this.value)">
+  if (!draftLines.length) {
+    $('purchaseDraft').innerHTML = '<div class="empty" style="padding:16px">Añade artículos a la factura.</div>'
+    $('purchaseDraftTotal').textContent = 'CUP 0.00'
+    return
+  }
+  $('purchaseDraft').innerHTML = draftLines.map((l, i) => `
+    <div style="background:var(--surface2);border-radius:8px;padding:10px 12px;margin-bottom:8px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <b style="font-size:13px">${l.name}</b>
+        <button class="ico-btn del" onclick="removeDraftLine(${i})">Quitar</button>
       </div>
-      <b style="min-width:80px;text-align:right">${money(l.qty * l.cost)}</b>
-    </div>`).join('') || '<div class="empty" style="padding:16px">Añade artículos de la factura.</div>'
-  $('purchaseDraftTotal').textContent = money(draftLines.reduce((a,l) => a + l.qty * l.cost, 0))
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px">
+        ${l.qty} unid. · Costo: ${money(l.cost)} · Subtotal costo: ${money(l.qty * l.cost)}
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:4px">
+          <small style="color:var(--muted);font-size:11px;white-space:nowrap">Margen %</small>
+          <input class="field draft-margin-input" data-index="${i}" type="number" min="0" step="0.1"
+            value="${l.margin || globalMargin}" style="width:70px;padding:4px 8px;font-size:12px"
+            oninput="updateDraftLineMargin(${i}, this.value)">
+        </div>
+        <div style="display:flex;align-items:center;gap:4px">
+          <small style="color:var(--muted);font-size:11px;white-space:nowrap">Precio venta</small>
+          <input class="field draft-price-input" data-index="${i}" type="number" min="0" step=".01"
+            value="${l.price}" style="width:90px;padding:4px 8px;font-size:12px"
+            oninput="updateDraftLinePrice(${i}, this.value)">
+        </div>
+        <b style="margin-left:auto;color:var(--accent)">${money(l.price)}</b>
+      </div>
+    </div>`).join('')
+  $('purchaseDraftTotal').textContent = money(draftLines.reduce((a, l) => a + l.qty * l.cost, 0))
 }
 
 async function savePurchase() {
@@ -731,7 +765,6 @@ async function savePurchase() {
   closeModal('purchaseModal'); fillSelects(); renderAll(); toast('Factura registrada — inventario actualizado')
 }
 
-// ── CORRECCION DE VENTAS ───────────────────────────────────────────────
 function openSaleEdit(id) {
   const sale = sales.find(x => x.id === id)
   if (!sale || sale.status === 'void') return
@@ -830,7 +863,6 @@ function showSaleChange(id, dateEncoded) {
     '\nDespues: ' + c.after.items.map(x => x.n + ' ×' + x.qty).join(', ') + ' — ' + money(c.after.total))
 }
 
-// ── REPORTES ───────────────────────────────────────────────────────────
 function periodSales() {
   const p = $('reportPeriod').value, now = new Date()
   return sales.filter(s => s.status !== 'void').filter(s => {
@@ -871,7 +903,6 @@ async function renderReports() {
       <td>${s.method==='mixed'?'Mixto':s.method==='cash'?'Efectivo':'Transferencia'}</td>
       <td class="td-strong">${money(s.total)}</td>
     </tr>`).join('') || '<tr><td colspan="5" class="empty">Sin operaciones.</td></tr>'
-
   const cierres = await db.cierres.where({ negocio: NEGOCIO }).toArray()
   const cierresFiltrados = cierres.filter(c => {
     const d = new Date(c.fecha + 'T12:00:00')
@@ -885,24 +916,20 @@ async function renderReports() {
   $('rep-sal-total').textContent = money(salTotalGeneral)
   $('rep-sal-dias').textContent  = cierresFiltrados.length
   $('rep-sal-max').textContent   = money(salMaxGeneral)
-
   const porEmpleado = {}
   cierresFiltrados.forEach(c => {
     if (!porEmpleado[c.empleadoId]) {
       porEmpleado[c.empleadoId] = { nombre: c.empleadoNombre, dias: 0, totalVentas: 0, totalSalario: 0, maxVenta: 0, maxFecha: '' }
     }
     const e = porEmpleado[c.empleadoId]
-    e.dias++
-    e.totalVentas  += c.totalVentas
-    e.totalSalario += c.salario
+    e.dias++; e.totalVentas += c.totalVentas; e.totalSalario += c.salario
     if (c.totalVentas > e.maxVenta) { e.maxVenta = c.totalVentas; e.maxFecha = c.fecha }
   })
   const empArr = Object.values(porEmpleado).sort((a, b) => b.totalVentas - a.totalVentas)
   $('rep-sal-rows').innerHTML = empArr.length
     ? empArr.map(e => `
         <tr>
-          <td class="td-strong">${e.nombre}</td>
-          <td>${e.dias}</td>
+          <td class="td-strong">${e.nombre}</td><td>${e.dias}</td>
           <td>${money(e.totalVentas)}</td>
           <td class="td-green"><strong>${money(e.totalSalario)}</strong></td>
           <td>${e.maxFecha ? money(e.maxVenta) + ' (' + e.maxFecha + ')' : '—'}</td>
@@ -932,9 +959,6 @@ function exportReport() {
   download(rows.join('\n'), 'reporte_ventas.csv', 'text/csv'); toast('Reporte exportado')
 }
 
-// ── CONFIGURACION DE SALARIOS ──────────────────────────────────────────
-let salaryPct = 4
-
 async function loadConfig() {
   const cfg = await db.config.where({ negocio: NEGOCIO, clave: 'salaryPct' }).first()
   if (cfg) salaryPct = cfg.valor
@@ -958,7 +982,6 @@ function renderConfigSalarios() {
   const input = $('config-sal-input'); if (input) input.value = salaryPct
 }
 
-// ── CIERRE DEL DÍA ─────────────────────────────────────────────────────
 function calcSalary(total) {
   return Math.round(total * (salaryPct / 100))
 }
@@ -980,8 +1003,7 @@ async function openCierreDia() {
         </div>
       </div>`
     $('cierreDiaFoot').innerHTML = `<button class="btn primary full" onclick="closeModal('cierreDiaModal')">Cerrar</button>`
-    openModal('cierreDiaModal')
-    return
+    openModal('cierreDiaModal'); return
   }
   const ss       = todaySales().filter(s => s.empleadoId === emp.id)
   const total    = sum(ss)
@@ -1016,19 +1038,12 @@ async function confirmarCierreDia() {
   const transfer = ss.reduce((a,s) => a + (s.transferAmount ?? (s.method==='transfer' ? s.total : 0)), 0)
   const salario  = calcSalary(total)
   await db.cierres.add({
-    negocio:        NEGOCIO,
-    empleadoId:     emp.id,
-    empleadoNombre: emp.nombre,
-    fecha:          hoy,
-    totalVentas:    total,
-    cantidadVentas: ss.length,
-    salario,
-    pctSalario:     salaryPct,
-    desglose:       { cash, transfer },
-    timestamp:      Date.now()
+    negocio:NEGOCIO, empleadoId:emp.id, empleadoNombre:emp.nombre,
+    fecha:hoy, totalVentas:total, cantidadVentas:ss.length,
+    salario, pctSalario:salaryPct, desglose:{cash, transfer}, timestamp:Date.now()
   })
   await registrarAudit('Cierre de día', `${emp.nombre} · Ventas: ${money(total)} · Salario: ${money(salario)} CUP (${salaryPct}%)`)
-  encolar({ tipo: 'cierre_dia', empleadoId: emp.id, empleadoNombre: emp.nombre, fecha: hoy, totalVentas: total, salario, pctSalario: salaryPct, desglose: { cash, transfer } })
+  encolar({ tipo:'cierre_dia', empleadoId:emp.id, empleadoNombre:emp.nombre, fecha:hoy, totalVentas:total, salario, pctSalario:salaryPct, desglose:{cash, transfer} })
   closeModal('cierreDiaModal')
   toast('Cierre registrado — Salario: ' + money(salario) + ' CUP')
   renderAll()
@@ -1051,7 +1066,6 @@ function exportClose() {
   download(txt, 'cierre_' + dateISO() + '.txt', 'text/plain'); toast('Cierre exportado')
 }
 
-// ── AUDITORIA ──────────────────────────────────────────────────────────
 function renderAudit() {
   $('auditRows').innerHTML = auditLog.map(a => `
     <tr>
@@ -1060,13 +1074,10 @@ function renderAudit() {
     </tr>`).join('') || '<tr><td colspan="4" class="empty">Sin movimientos registrados.</td></tr>'
 }
 
-// ── EMPLEADOS ──────────────────────────────────────────────────────────
 function openEmpleadoModal(id = null) {
   $('empleadoId').value = id || ''
-  $('empleadoNombre').value = ''
-  $('empleadoTelefono').value = ''
-  $('empleadoFechaInicio').value = ''
-  $('empleadoPin').value = ''
+  $('empleadoNombre').value = ''; $('empleadoTelefono').value = ''
+  $('empleadoFechaInicio').value = ''; $('empleadoPin').value = ''
   $('empleadoModalTitle').textContent = id ? 'Editar empleado' : 'Nuevo empleado'
   if (id) {
     db.empleados.get(id).then(e => {
@@ -1086,28 +1097,19 @@ async function saveEmpleado() {
   if (!nombre)               { toast('El nombre es obligatorio', false); return }
   if (!/^\d{4}$/.test(pin)) { toast('El PIN debe ser exactamente 4 dígitos', false); return }
   const id   = $('empleadoId').value
-  const data = {
-    negocio: NEGOCIO, nombre,
-    telefono:    $('empleadoTelefono').value.trim(),
-    fechaInicio: $('empleadoFechaInicio').value,
-    pin, activo: 1
-  }
+  const data = { negocio:NEGOCIO, nombre, telefono:$('empleadoTelefono').value.trim(), fechaInicio:$('empleadoFechaInicio').value, pin, activo:1 }
   if (id) {
     await db.empleados.update(Number(id), data)
-    await registrarAudit('Empleado editado', nombre)
-    toast('Empleado actualizado')
+    await registrarAudit('Empleado editado', nombre); toast('Empleado actualizado')
   } else {
     await db.empleados.add(data)
-    await registrarAudit('Empleado creado', nombre)
-    toast('Empleado creado')
+    await registrarAudit('Empleado creado', nombre); toast('Empleado creado')
   }
-  closeModal('empleadoModal')
-  renderEmpleados()
+  closeModal('empleadoModal'); renderEmpleados()
 }
 
 async function toggleEmpleado(id) {
-  const e = await db.empleados.get(id)
-  if (!e) return
+  const e = await db.empleados.get(id); if (!e) return
   const nuevoEstado = e.activo ? 0 : 1
   await db.empleados.update(id, { activo: nuevoEstado })
   await registrarAudit(nuevoEstado ? 'Empleado reactivado' : 'Empleado desactivado', e.nombre)
@@ -1116,13 +1118,10 @@ async function toggleEmpleado(id) {
 }
 
 async function deleteEmpleado(id) {
-  const e = await db.empleados.get(id)
-  if (!e) return
+  const e = await db.empleados.get(id); if (!e) return
   if (!confirm('¿Eliminar a ' + e.nombre + '? Sus ventas y cierres históricos se conservan.')) return
   await db.empleados.delete(id)
-  await registrarAudit('Empleado eliminado', e.nombre)
-  toast('Empleado eliminado')
-  renderEmpleados()
+  await registrarAudit('Empleado eliminado', e.nombre); toast('Empleado eliminado'); renderEmpleados()
 }
 
 async function renderEmpleados() {
@@ -1130,10 +1129,8 @@ async function renderEmpleados() {
   $('empleadosRows').innerHTML = lista.length
     ? lista.map(e => `
         <tr>
-          <td class="td-strong">${e.nombre}</td>
-          <td>${e.telefono || '—'}</td>
-          <td>${e.fechaInicio || '—'}</td>
-          <td><code>${e.pin}</code></td>
+          <td class="td-strong">${e.nombre}</td><td>${e.telefono || '—'}</td>
+          <td>${e.fechaInicio || '—'}</td><td><code>${e.pin}</code></td>
           <td><span class="badge ${e.activo ? 'badge-green' : 'badge-red'}">${e.activo ? 'Activo' : 'Inactivo'}</span></td>
           <td>
             <button class="btn-sm" onclick="openEmpleadoModal(${e.id})">Editar</button>
@@ -1145,7 +1142,6 @@ async function renderEmpleados() {
   renderConfigSalarios()
 }
 
-// ── RENDER GENERAL ─────────────────────────────────────────────────────
 function renderAll() {
   fillSelects()
   if (role === 'admin') {
@@ -1164,13 +1160,10 @@ function renderAll() {
   }
 }
 
-// ── EXPONER FUNCIONES AL HTML ──────────────────────────────────────────
 Object.assign(window, {
   pinKey, openPinScreen, closePinScreen,
-  showRoleScreen, showAdminPin, showEmployeeList, showEmployeePin,
-  empPinKey,
-  toggleSidebar, closeSidebar,
-  openModal, closeModal,
+  showRoleScreen, showAdminPin, showEmployeeList, showEmployeePin, empPinKey,
+  toggleSidebar, closeSidebar, openModal, closeModal,
   showPage, switchToEmployee,
   openProduct, saveProduct, deleteProduct,
   addCart, cartQty, clearTicket,
@@ -1178,16 +1171,14 @@ Object.assign(window, {
   openSaleEdit, updateEditSaleTotals, saveSaleEdit, showSaleChange,
   submitIssue, resolveIssue,
   openPurchase, addPurchaseLine, suggestPurchasePrice, savePurchase,
-  setGlobalMargin, updateDraftLinePrice,
+  setGlobalMargin, removeDraftLine, updateDraftLineMargin, updateDraftLinePrice,
   renderInventory, renderReports, renderIssues,
   openClose, calcDifference, exportClose, exportReport,
   openEmpleadoModal, saveEmpleado, toggleEmpleado, deleteEmpleado, renderEmpleados,
-  openCierreDia, confirmarCierreDia,
-  renderMisSalarios,
+  openCierreDia, confirmarCierreDia, renderMisSalarios,
   saveSalaryPct, renderConfigSalarios,
 })
 
-// ── ARRANQUE ───────────────────────────────────────────────────────────
 ;(async () => {
   try {
     await cargarDatos()
