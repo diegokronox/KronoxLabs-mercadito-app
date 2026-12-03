@@ -164,12 +164,35 @@
       <button class="modal-close" onclick="closeModal('purchaseModal')"><svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
     </div>
     <div class="modal-body">
+
+      <!-- 1. MARGEN GLOBAL — PRIMERO -->
+      <div style="background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:16px">
+        <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:8px">
+          Margen de ganancia para esta factura
+          <span style="font-weight:700;color:var(--accent)" id="globalMarginLabel"> (30%)</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+          <button class="btn ghost btn-sm" onclick="setGlobalMargin(10)">10%</button>
+          <button class="btn ghost btn-sm" onclick="setGlobalMargin(20)">20%</button>
+          <button class="btn ghost btn-sm" onclick="setGlobalMargin(30)">30%</button>
+          <button class="btn ghost btn-sm" onclick="setGlobalMargin(40)">40%</button>
+          <button class="btn ghost btn-sm" onclick="setGlobalMargin(50)">50%</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input class="field" id="globalMarginInput" type="number" min="1" max="999" step="0.1" placeholder="Otro %" style="width:100px">
+          <button class="btn ghost btn-sm" onclick="setGlobalMargin(Number($('globalMarginInput').value))">Aplicar</button>
+        </div>
+      </div>
+
+      <!-- 2. DATOS DE LA FACTURA -->
       <div class="form-row">
         <div class="form-group"><label class="field-label">Proveedor</label><input class="field" id="supplier" placeholder="Nombre del proveedor"></div>
         <div class="form-group"><label class="field-label">Número de factura</label><input class="field" id="invoice" placeholder="Ej. F-001"></div>
       </div>
       <div class="form-group"><label class="field-label">Fecha</label><input class="field" id="purchaseDate" type="date"></div>
       <div class="notice">Añade líneas. Si el producto ya existe, se suma la cantidad al stock y se actualiza el costo.</div>
+
+      <!-- 3. AGREGAR PRODUCTO -->
       <div class="form-row">
         <div class="form-group"><label class="field-label">Producto existente</label><select class="field" id="purchaseProduct"></select></div>
         <div class="form-group"><label class="field-label">O nombre nuevo</label><input class="field" id="newPurchaseProduct" placeholder="Nombre nuevo (opcional)"></div>
@@ -179,27 +202,23 @@
         <div class="form-group"><label class="field-label">Cantidad recibida</label><input class="field" id="purchaseQty" type="number" min="1" value="1"></div>
       </div>
       <div class="form-row">
-        <div class="form-group"><label class="field-label">Costo unitario (CUP)</label><input class="field" id="purchaseCost" type="number" min="0" step=".01" placeholder="0.00" oninput="suggestPurchasePrice()"></div>
-        <div class="form-group"><label class="field-label">Precio de venta sugerido (CUP)</label><input class="field" id="purchasePrice" type="number" min="0" step=".01" placeholder="Precio de venta"><small style="font-size:11px;color:var(--muted)">Se calcula con el margen global o edítalo manualmente</small></div>
+        <div class="form-group">
+          <label class="field-label">Costo unitario (CUP)</label>
+          <input class="field" id="purchaseCost" type="number" min="0" step=".01" placeholder="0.00" oninput="suggestPurchasePrice()">
+        </div>
+        <div class="form-group">
+          <label class="field-label">Precio de venta (CUP)</label>
+          <input class="field" id="purchasePrice" type="number" min="0" step=".01" placeholder="Precio de venta">
+          <small style="font-size:11px;color:var(--muted)">Se calcula con el margen o edítalo</small>
+        </div>
       </div>
-      <div class="card-body" style="background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:12px">
-  <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:8px">Margen global para esta factura</div>
-  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
-    <button class="btn ghost btn-sm" onclick="setGlobalMargin(10)">10%</button>
-    <button class="btn ghost btn-sm" onclick="setGlobalMargin(20)">20%</button>
-    <button class="btn ghost btn-sm" onclick="setGlobalMargin(30)">30%</button>
-    <button class="btn ghost btn-sm" onclick="setGlobalMargin(40)">40%</button>
-    <button class="btn ghost btn-sm" onclick="setGlobalMargin(50)">50%</button>
-  </div>
-  <div style="display:flex;gap:8px;align-items:center">
-    <input class="field" id="globalMarginInput" type="number" min="1" max="999" step="1" placeholder="Otro %" style="width:100px">
-    <button class="btn ghost btn-sm" onclick="setGlobalMargin(Number($('globalMarginInput').value))">Aplicar</button>
-  </div>
-</div>
+
       <button class="btn ghost full" style="margin-bottom:10px" onclick="addPurchaseLine()">
         <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         Añadir artículo a factura
       </button>
+
+      <!-- 4. BORRADOR -->
       <div id="purchaseDraft"></div>
       <div class="report-row"><span style="font-weight:600">Total factura</span><strong id="purchaseDraftTotal" style="color:var(--accent)">CUP 0.00</strong></div>
     </div>
@@ -526,29 +545,29 @@
       <!-- ADMIN: EMPLEADOS -->
       <section class="page" id="admin-empleados">
         <div class="page-head">
-  <div><h1>Empleados</h1><p>Gestión de empleados y accesos.</p></div>
-  <button class="btn primary" onclick="openEmpleadoModal()">+ Nuevo empleado</button>
-</div>
-<div class="card" style="margin-bottom:14px">
-  <div class="card-head"><div><h3>Configuración de salarios</h3><p>Porcentaje aplicado a todos los empleados al cerrar el día</p></div></div>
-  <div class="card-body">
-    <div class="report-row" style="margin-bottom:16px">
-      <span>Porcentaje activo</span>
-      <strong id="config-sal-pct" style="font-size:20px;color:var(--accent)">4%</strong>
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-      <button class="btn ghost" onclick="saveSalaryPct(2)">2%</button>
-      <button class="btn ghost" onclick="saveSalaryPct(3)">3%</button>
-      <button class="btn ghost" onclick="saveSalaryPct(4)">4%</button>
-      <button class="btn ghost" onclick="saveSalaryPct(5)">5%</button>
-    </div>
-    <div style="display:flex;gap:8px;align-items:center">
-      <input class="field" id="config-sal-input" type="number" min="0.1" max="100" step="0.1" placeholder="Ej: 4.20" style="width:120px">
-      <button class="btn primary" onclick="saveSalaryPct(Number($('config-sal-input').value))">Guardar</button>
-    </div>
-    <small style="color:var(--muted);font-size:11px;display:block;margin-top:8px">Solo afecta cierres futuros. Los cierres ya registrados conservan el salario calculado en su momento.</small>
-  </div>
-</div>
+          <div><h1>Empleados</h1><p>Gestión de empleados y accesos.</p></div>
+          <button class="btn primary" onclick="openEmpleadoModal()">+ Nuevo empleado</button>
+        </div>
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-head"><div><h3>Configuración de salarios</h3><p>Porcentaje aplicado a todos los empleados al cerrar el día</p></div></div>
+          <div class="card-body">
+            <div class="report-row" style="margin-bottom:16px">
+              <span>Porcentaje activo</span>
+              <strong id="config-sal-pct" style="font-size:20px;color:var(--accent)">4%</strong>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+              <button class="btn ghost" onclick="saveSalaryPct(2)">2%</button>
+              <button class="btn ghost" onclick="saveSalaryPct(3)">3%</button>
+              <button class="btn ghost" onclick="saveSalaryPct(4)">4%</button>
+              <button class="btn ghost" onclick="saveSalaryPct(5)">5%</button>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input class="field" id="config-sal-input" type="number" min="0.1" max="100" step="0.1" placeholder="Ej: 4.20" style="width:120px">
+              <button class="btn primary" onclick="saveSalaryPct(Number($('config-sal-input').value))">Guardar</button>
+            </div>
+            <small style="color:var(--muted);font-size:11px;display:block;margin-top:8px">Solo afecta cierres futuros. Los cierres ya registrados conservan el salario calculado en su momento.</small>
+          </div>
+        </div>
         <div class="card">
           <div class="table-wrap">
             <table class="table">
