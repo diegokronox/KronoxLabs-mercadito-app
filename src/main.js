@@ -640,6 +640,8 @@ function setGlobalMargin(pct) {
     price: Number((l.cost * (1 + pct / 100)).toFixed(2))
   }))
   renderPurchaseDraft()
+  const pp = $('purchasePrice')
+if (pp) { pp.disabled = false; pp.placeholder = 'Precio de venta' }
   toast('Margen aplicado: ' + pct + '%')
 }
 
