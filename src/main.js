@@ -618,6 +618,7 @@ function openPurchase() {
   $('newPurchaseProduct').value = ''; $('purchaseQty').value = 1
   $('purchaseCost').value = ''; $('purchasePrice').value = ''
   if ($('globalMarginInput')) $('globalMarginInput').value = ''
+  if ($('purchasePrice')) { $('purchasePrice').disabled = true; $('purchasePrice').placeholder = 'Selecciona el margen primero' }
   if ($('globalMarginLabel')) $('globalMarginLabel').textContent = ' (30%)'
   fillSelects(); renderPurchaseDraft(); openModal('purchaseModal')
 }
