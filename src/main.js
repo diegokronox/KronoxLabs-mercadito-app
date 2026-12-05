@@ -1032,16 +1032,16 @@ function exportReport() {
 }
 
 async function loadConfig() {
-  const cfg = await db.config.where({ negocio: NEGOCIO, clave: 'salaryPct' }).first()
+  const cfg = await db.config.where({ clave: 'salaryPct' }).first()
   if (cfg) salaryPct = cfg.valor
 }
 
 async function saveSalaryPct(pct) {
   pct = Number(pct)
   if (!pct || pct <= 0 || pct > 100) { toast('Porcentaje no válido', false); return }
-  const cfg = await db.config.where({ negocio: NEGOCIO, clave: 'salaryPct' }).first()
+ const cfg = await db.config.where({ clave: 'salaryPct' }).first()
   if (cfg) await db.config.update(cfg.id, { valor: pct })
-  else await db.config.add({ negocio: NEGOCIO, clave: 'salaryPct', valor: pct })
+  else await db.config.add({ clave: 'salaryPct', valor: pct })
   salaryPct = pct
   renderConfigSalarios()
   await registrarAudit('Configuración de salario', 'Nuevo porcentaje: ' + pct + '%')
