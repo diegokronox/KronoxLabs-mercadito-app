@@ -1,15 +1,19 @@
-import { db } from './db.js'
-import { NEGOCIO } from './auth.js'
+import { db, getConfig } from './db.js'
 
-// URL del webhook n8n — configura aqui cuando estes en produccion
-// Ejemplo: 'https://tudominio.com/webhook/sync-mercaito'
-export const WEBHOOK_URL = ''
+export const WEBHOOK_BASE = 'https://development.kronoxlabs.xyz/webhook'
+export const WEBHOOK_HEADER = 'Mercaitoapp@hsd2026899654123'
+
+export async function getWebhookUrl(path) {
+  const base = await getConfig('webhook_url') || WEBHOOK_BASE
+  return `${base}/${path}`
+}
 
 export async function encolar(tipo, dato) {
-  if (!WEBHOOK_URL) return
+  const negocio_id = await getConfig('negocio_id')
+  if (!negocio_id) return
   try {
     await db.cola_sync.add({
-      negocio: NEGOCIO,
+      negocio: negocio_id,
       tipo,
       dato: JSON.stringify(dato),
       enviado: false,
@@ -21,22 +25,27 @@ export async function encolar(tipo, dato) {
 }
 
 export async function intentarSync() {
-  if (!WEBHOOK_URL || !navigator.onLine) {
+  const negocio_id = await getConfig('negocio_id')
+  if (!negocio_id || !navigator.onLine) {
     actualizarIndicador(false)
     return
   }
   try {
     const pendientes = await db.cola_sync
-      .where({ negocio: NEGOCIO, enviado: false })
+      .where({ negocio: negocio_id, enviado: false })
       .toArray()
     if (!pendientes.length) {
       actualizarIndicador(true)
       return
     }
-    const res = await fetch(WEBHOOK_URL, {
+    const url = await getWebhookUrl('sync-ventas')
+    const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ negocio: NEGOCIO, registros: pendientes }),
+      headers: {
+        'Content-Type': 'application/json',
+        'Mercaitoapp': WEBHOOK_HEADER
+      },
+      body: JSON.stringify({ negocio_id, registros: pendientes }),
       signal: AbortSignal.timeout(6000)
     })
     if (res.ok) {
@@ -58,7 +67,7 @@ export function actualizarIndicador(conectado) {
   led.className = 'sync-led' + (conectado ? ' ok' : '')
   txt.textContent = conectado
     ? 'Sincronizado con servidor'
-    : WEBHOOK_URL ? 'Sin conexion — datos locales' : 'Modo local'
+    : 'Sin conexión — datos locales'
 }
 
 window.addEventListener('online',  () => intentarSync())
