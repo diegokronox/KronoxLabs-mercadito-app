@@ -1249,6 +1249,7 @@ Object.assign(window, {
   openEmpleadoModal, saveEmpleado, toggleEmpleado, deleteEmpleado, renderEmpleados,
   openCierreDia, confirmarCierreDia, renderMisSalarios,
   saveSalaryPct, renderConfigSalarios,
+  guardarConfigInicial,
 })
 
 ;(async () => {
