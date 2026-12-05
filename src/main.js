@@ -1,6 +1,7 @@
 import './style.css'
 import { db } from './db.js'
 import { NEGOCIO, PIN_ADMIN, loginEmployee, getEmployee, logout } from './auth.js'
+import { getConfig, setConfig } from './db.js'
 import { encolar, intentarSync, actualizarIndicador } from './sync.js'
 
 const CATS = ['Alimentos','Bebidas','Lácteos','Cárnicos','Aseo','Limpieza','Dulcería','Café','Bazar']
