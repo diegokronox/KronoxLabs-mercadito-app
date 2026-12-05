@@ -1,7 +1,5 @@
-import { db } from './db.js'
+import { db, getConfig } from './db.js'
 export { NEGOCIO, PIN_ADMIN } from './db.js'
-
-export let currentEmployee = null
 
 export function isAdmin() {
   return sessionStorage.getItem('mercaito_role') === 'admin'
@@ -12,8 +10,9 @@ export function getEmployee() {
   return raw ? JSON.parse(raw) : null
 }
 
-export function loginAdmin(pin) {
-  if (pin !== PIN_ADMIN) return false
+export async function loginAdmin(pin) {
+  const pinGuardado = await getConfig('pin_admin') || '1234'
+  if (pin !== pinGuardado) return false
   sessionStorage.setItem('mercaito_role', 'admin')
   sessionStorage.removeItem('mercaito_employee')
   return true
