@@ -1262,8 +1262,16 @@ Object.assign(window, {
   $('today').textContent = new Date().toLocaleDateString('es', {weekday:'long', day:'numeric', month:'long'})
   if ($('purchaseDate')) $('purchaseDate').value = dateISO()
   buildNav(); fillSelects()
-  showRoleScreen()
   setPayMethod('cash')
+
+  // Verificar si ya está configurado
+  const negocioGuardado = await getConfig('negocio_id')
+  if (!negocioGuardado) {
+    $('setupScreen').classList.add('open')
+  } else {
+    showRoleScreen()
+  }
+
   renderAll()
   actualizarIndicador(navigator.onLine)
   setTimeout(() => intentarSync(), 2000)
