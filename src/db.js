@@ -23,5 +23,31 @@ db.version(3).stores({
   config:      '++id, negocio, clave'
 })
 
+// Lee un valor de config desde IndexedDB
+export async function getConfig(clave) {
+  const row = await db.config.where({ clave }).first()
+  return row?.valor || null
+}
+
+// Guarda un valor de config en IndexedDB
+export async function setConfig(clave, valor) {
+  const existing = await db.config.where({ clave }).first()
+  if (existing) {
+    await db.config.update(existing.id, { valor })
+  } else {
+    await db.config.add({ clave, valor, negocio: 'local' })
+  }
+}
+
+// Compatibilidad — se mantienen como async ahora
+export async function getNegocio() {
+  return await getConfig('negocio_id') || 'mercaito'
+}
+
+export async function getPinAdmin() {
+  return await getConfig('pin_admin') || '1234'
+}
+
+// Mantener exports síncronos para compatibilidad mientras se migra
 export const NEGOCIO   = 'mercaito'
 export const PIN_ADMIN = '1234'
