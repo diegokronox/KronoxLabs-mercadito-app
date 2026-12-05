@@ -12,7 +12,30 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
-
+<!-- PANTALLA DE CONFIGURACIÓN INICIAL -->
+<div class="pin-screen" id="setupScreen">
+  <div class="pin-box" style="gap:16px">
+    <div class="pin-logo">M</div>
+    <div class="pin-title">Configurar Mercaito</div>
+    <div class="pin-sub">Ingresa los datos que te dio Kronox</div>
+    <div class="field-group" style="width:100%">
+      <label class="field-label">ID del negocio</label>
+      <input class="field" id="setup-negocio-id" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
+    </div>
+    <div class="field-group" style="width:100%">
+      <label class="field-label">PIN de administrador</label>
+      <input class="field" id="setup-pin" type="number" placeholder="4 dígitos">
+    </div>
+    <div class="field-group" style="width:100%">
+      <label class="field-label">Nombre del negocio</label>
+      <input class="field" id="setup-nombre" type="text" placeholder="Ej: FabianStylist Cafetería">
+    </div>
+    <div id="setup-error" style="color:var(--red);font-size:13px;text-align:center;min-height:18px"></div>
+    <button class="btn primary full" onclick="guardarConfigInicial()">
+      Activar Mercaito
+    </button>
+  </div>
+</div>
 <!-- PANTALLA DE SELECCIÓN DE ROL -->
 <div class="pin-screen" id="roleScreen">
   <div class="pin-box">
