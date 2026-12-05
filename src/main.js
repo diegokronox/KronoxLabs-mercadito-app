@@ -83,7 +83,56 @@ function toggleSidebar() { $('sidebar').classList.toggle('open'); $('sidebarOver
 function closeSidebar()  { $('sidebar').classList.remove('open'); $('sidebarOverlay').classList.remove('open') }
 function openModal(id)   { $(id).classList.add('open') }
 function closeModal(id)  { $(id).classList.remove('open') }
+// ── CONFIGURACIÓN INICIAL ──────────────────────────────────────────────
+async function guardarConfigInicial() {
+  const negocio_id = $('setup-negocio-id').value.trim()
+  const pin        = String($('setup-pin').value).trim()
+  const nombre     = $('setup-nombre').value.trim()
+  const uuidRegex  = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+  if (!negocio_id || !uuidRegex.test(negocio_id)) {
+    $('setup-error').textContent = 'El ID del negocio no es válido'
+    return
+  }
+  if (!/^\d{4}$/.test(pin)) {
+    $('setup-error').textContent = 'El PIN debe ser exactamente 4 dígitos'
+    return
+  }
+
+  $('setup-error').textContent = 'Verificando licencia...'
+
+  try {
+    const res = await fetch('https://development.kronoxlabs.xyz/webhook/verificar-licencia', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Mercaitoapp': 'Mercaitoapp@hsd2026899654123'
+      },
+      body: JSON.stringify({ negocio_id }),
+      signal: AbortSignal.timeout(8000)
+    })
+    const data = await res.json()
+
+    if (!data.ok || !data.activo) {
+      $('setup-error').textContent = 'Licencia no válida. Contacta a Kronox.'
+      return
+    }
+
+    await setConfig('negocio_id', negocio_id)
+    await setConfig('pin_admin', pin)
+    await setConfig('negocio_nombre', nombre || data.nombre)
+    await setConfig('webhook_url', 'https://development.kronoxlabs.xyz/webhook')
+    await setConfig('licencia_verificado_at', new Date().toISOString())
+    await setConfig('licencia_fecha_vencimiento', data.fecha_vencimiento)
+
+    $('setupScreen').classList.remove('open')
+    toast('¡Mercaito activado! Bienvenido.')
+    showRoleScreen()
+
+  } catch (e) {
+    $('setup-error').textContent = 'Sin conexión. Necesitas internet para activar.'
+  }
+}
 let empPinBuffer = ''
 let selectedEmployeeId = null
 
