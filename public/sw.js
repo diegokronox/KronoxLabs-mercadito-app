@@ -1,5 +1,6 @@
-const CACHE = 'mercaito-pwa-v2';
-const CORE = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+// Subir el número de versión en cada despliegue que cambie archivos de /public
+const CACHE = 'mercaito-pwa-v3';
+const CORE  = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)));
@@ -13,18 +14,26 @@ self.addEventListener('activate', e => {
   self.clients.claim();
 });
 
+const guardar = (req, res) => {
+  if (res && res.ok) { const copia = res.clone(); caches.open(CACHE).then(c => c.put(req, copia)); }
+  return res;
+};
+
 self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET') return;
+  const req = e.request;
+  if (req.method !== 'GET') return;                 // los POST a n8n nunca pasan por la caché
+  const url = new URL(req.url);
+  if (url.origin !== location.origin) return;       // webhooks y otros orígenes: directo a red
+
+  // Archivos con hash (Vite los nombra index-AbC123.js): inmutables → caché primero
+  if (url.pathname.includes('/assets/')) {
+    e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => guardar(req, res))));
+    return;
+  }
+
+  // HTML, manifest, iconos…: RED primero (así cada despliegue llega solo); sin red → caché
   e.respondWith(
-    caches.match(e.request).then(hit => {
-      if (hit) return hit;
-      return fetch(e.request).then(res => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then(c => c.put(e.request, copy));
-        }
-        return res;
-      }).catch(() => caches.match('./index.html'));
-    })
+    fetch(req).then(res => guardar(req, res))
+      .catch(() => caches.match(req).then(hit => hit || caches.match('./index.html')))
   );
 });
