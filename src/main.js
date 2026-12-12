@@ -2,22 +2,11 @@ import './style.css'
 import { db } from './db.js'
 import { NEGOCIO, PIN_ADMIN, loginEmployee, getEmployee, logout } from './auth.js'
 import { getConfig, setConfig } from './db.js'
-import { encolar, intentarSync, actualizarIndicador } from './sync.js'
+import { encolar, encolarProducto, encolarEmpleado, sincronizar, iniciarDispositivo, alCambiarDatos, reintentarFallidos, actualizarIndicador } from './sync.js'
+import { hashPin, nuevoSalt } from './pin.js'
 
 const CATS = ['Alimentos','Bebidas','Lácteos','Cárnicos','Aseo','Limpieza','Dulcería','Café','Bazar']
 
-const SEED = [
-  {negocio:NEGOCIO,n:'Arroz',cat:'Alimentos',price:2.50,cost:1.70,stock:45,expiry:'2027-12-01'},
-  {negocio:NEGOCIO,n:'Frijoles negros',cat:'Alimentos',price:3,cost:2.1,stock:30,expiry:'2027-11-15'},
-  {negocio:NEGOCIO,n:'Aceite girasol',cat:'Alimentos',price:4.5,cost:3.4,stock:8,expiry:'2027-03-01'},
-  {negocio:NEGOCIO,n:'Refresco',cat:'Bebidas',price:1.5,cost:1,stock:60,expiry:'2027-10-30'},
-  {negocio:NEGOCIO,n:'Cerveza',cat:'Bebidas',price:2,cost:1.35,stock:3,expiry:'2027-01-01'},
-  {negocio:NEGOCIO,n:'Agua mineral',cat:'Bebidas',price:1,cost:.55,stock:0,expiry:'2027-06-01'},
-  {negocio:NEGOCIO,n:'Leche en polvo',cat:'Lácteos',price:5,cost:3.8,stock:15,expiry:'2027-12-20'},
-  {negocio:NEGOCIO,n:'Jabón de baño',cat:'Aseo',price:1.8,cost:1.1,stock:22,expiry:'2028-01-01'},
-  {negocio:NEGOCIO,n:'Detergente',cat:'Limpieza',price:3.5,cost:2.4,stock:12,expiry:'2028-06-01'},
-  {negocio:NEGOCIO,n:'Pasta de tomate',cat:'Alimentos',price:1.2,cost:.8,stock:40,expiry:'2027-11-01'},
-]
 
 const ADMIN_NAV = [
   ['dashboard','Resumen','<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>'],
@@ -48,16 +37,12 @@ let salaryPct = 4
 
 const $       = id => document.getElementById(id)
 const money   = n  => 'CUP ' + Number(n || 0).toFixed(2)
-const dateISO = () => new Date().toISOString().slice(0, 10)
+const dateISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0') }
 const nowTime = () => new Date().toLocaleTimeString('es', {hour:'2-digit', minute:'2-digit'})
 const stamp   = () => new Date().toLocaleString('es')
 
 async function cargarDatos() {
   products  = await db.productos.where('negocio').equals(NEGOCIO).toArray()
-  if (!products.length) {
-    for (const p of SEED) await db.productos.add(p)
-    products = await db.productos.where('negocio').equals(NEGOCIO).toArray()
-  }
   sales     = await db.ventas.where('negocio').equals(NEGOCIO).toArray()
   purchases = await db.facturas.where('negocio').equals(NEGOCIO).toArray()
   issues    = await db.incidencias.where('negocio').equals(NEGOCIO).toArray()
@@ -124,6 +109,13 @@ async function guardarConfigInicial() {
     await setConfig('webhook_url', 'https://development.kronoxlabs.xyz/webhook')
     await setConfig('licencia_verificado_at', new Date().toISOString())
     await setConfig('licencia_fecha_vencimiento', data.fecha_vencimiento)
+    await setConfig('sync_cursor', 0)
+
+    // Fija NEGOCIO/PIN en este dispositivo y baja catálogo y empleados del negocio
+    await iniciarDispositivo()
+    $('setup-error').textContent = 'Descargando datos del negocio...'
+    await sincronizar()
+    await cargarDatos(); fillSelects(); renderAll()
 
     $('setupScreen').classList.remove('open')
     toast('¡Mercaito activado! Bienvenido.')
@@ -152,13 +144,20 @@ function showAdminPin() {
 
 async function showEmployeeList() {
   const empleados = await db.empleados.where({ negocio: NEGOCIO, activo: 1 }).toArray()
-  $('employeeListItems').innerHTML = empleados.length
-    ? empleados.map(e => `
-        <button class="btn full" style="background:var(--surface2);justify-content:flex-start;gap:10px"
-          onclick="showEmployeePin(${e.id}, '${e.nombre}')">
-          ${e.nombre}
-        </button>`).join('')
-    : '<p style="color:var(--muted);text-align:center;font-size:14px">No hay empleados registrados.<br>Pide al administrador que te agregue.</p>'
+  const cont = $('employeeListItems')
+  cont.innerHTML = ''
+  if (!empleados.length) {
+    cont.innerHTML = '<p style="color:var(--muted);text-align:center;font-size:14px">No hay empleados registrados.<br>Pide al administrador que te agregue.</p>'
+  } else {
+    for (const e of empleados) {
+      const b = document.createElement('button')
+      b.className = 'btn full'
+      b.style.cssText = 'background:var(--surface2);justify-content:flex-start;gap:10px'
+      b.textContent = e.nombre
+      b.addEventListener('click', () => showEmployeePin(e.id, e.nombre))
+      cont.appendChild(b)
+    }
+  }
   $('roleScreen').classList.remove('open')
   $('employeeListScreen').classList.add('open')
 }
@@ -369,7 +368,8 @@ async function saveProduct() {
   if (!n || $('prodPrice').value === '' || price < 0 || cost < 0 || stock < 0) {
     toast('Revisa los campos obligatorios', false); return
   }
-  const p = {negocio:NEGOCIO, n, cat:$('prodCat').value, price, cost, stock, expiry:$('prodExpiry').value}
+  const prev = id ? products.find(x => x.id === id) : null
+  const p = {negocio:NEGOCIO, uid: prev?.uid || crypto.randomUUID(), n, cat:$('prodCat').value, price, cost, stock, expiry:$('prodExpiry').value}
   if (id) {
     p.id = id; await db.productos.put(p)
     products = products.map(x => x.id === id ? p : x)
@@ -378,13 +378,14 @@ async function saveProduct() {
     const newId = await db.productos.add(p); p.id = newId; products.push(p)
     await registrarAudit('Producto agregado', n)
   }
-  await encolar('producto', p)
+  await encolarProducto(p, 'guardar', prev ? prev.stock : null)
   closeModal('productModal'); fillSelects(); renderAll(); toast('Producto guardado')
 }
 
 async function deleteProduct(id) {
   const p = products.find(x => x.id === id)
   if (!confirm('Eliminar ' + p.n + ' del catálogo?')) return
+  await encolarProducto(p, 'eliminar')
   await db.productos.delete(id)
   products = products.filter(x => x.id !== id)
   await registrarAudit('Producto eliminado', p.n)
@@ -511,8 +512,9 @@ async function checkout() {
   const method = payMethod === 'transfer' ? 'transfer' : (transfer > 0 && cashDue > 0 ? 'mixed' : 'cash')
   const emp = getEmployee()
   const sale = {
+    uid: crypto.randomUUID(),
     negocio:NEGOCIO, date:dateISO(), time:nowTime(),
-    items: cart.map(x => ({...x})), total, method,
+    items: cart.map(x => ({...x, producto_uid: products.find(p => p.id === x.id)?.uid})), total, method,
     cashAmount:cashDue, transferAmount:transfer, received, change,
     empleadoId:     emp?.id || null,
     empleadoNombre: emp?.nombre || 'Empleado',
@@ -607,7 +609,7 @@ async function submitIssue() {
   const p    = products.find(x => x.id === id)
   const desc = $('issueDesc').value.trim()
   if (!desc) { toast('Describe el problema', false); return }
-  const issue = {negocio:NEGOCIO, date:stamp(), product:p?.n || 'No especificado', type:$('issueType').value, desc, status:'open'}
+  const issue = {uid: crypto.randomUUID(), negocio:NEGOCIO, date:stamp(), product:p?.n || 'No especificado', type:$('issueType').value, desc, status:'open'}
   const issueId = await db.incidencias.add(issue); issue.id = issueId; issues.unshift(issue)
   $('issueDesc').value = ''
   await registrarAudit('Incidencia reportada', p?.n || 'Sin producto')
@@ -802,13 +804,15 @@ async function savePurchase() {
     const p = l.id
       ? products.find(x => x.id === l.id)
       : products.find(x => x.n.toLowerCase() === l.name.toLowerCase())
-    if (p) { p.stock += l.qty; p.cost = l.cost; p.price = l.price; await db.productos.put(p) }
+    if (p) { p.stock += l.qty; p.cost = l.cost; p.price = l.price; await db.productos.put(p); await encolarProducto(p) }
     else {
-      const np = {negocio:NEGOCIO, n:l.name, cat:l.cat||'Alimentos', price:l.price, cost:l.cost, stock:l.qty, expiry:''}
+      const np = {negocio:NEGOCIO, uid: crypto.randomUUID(), n:l.name, cat:l.cat||'Alimentos', price:l.price, cost:l.cost, stock:l.qty, expiry:''}
       const newId = await db.productos.add(np); np.id = newId; products.push(np)
+      await encolarProducto(np)
     }
   }
   const purchase = {
+    uid: crypto.randomUUID(),
     negocio:NEGOCIO, date:$('purchaseDate').value||dateISO(), supplier, invoice,
     lines: draftLines.map(x => ({...x})),
     total: draftLines.reduce((a,l) => a + l.qty * l.cost, 0)
@@ -1109,13 +1113,15 @@ async function confirmarCierreDia() {
   const cash     = ss.reduce((a,s) => a + (s.cashAmount     ?? (s.method==='cash'     ? s.total : 0)), 0)
   const transfer = ss.reduce((a,s) => a + (s.transferAmount ?? (s.method==='transfer' ? s.total : 0)), 0)
   const salario  = calcSalary(total)
+  const cierreUid = crypto.randomUUID()
   await db.cierres.add({
+    uid: cierreUid,
     negocio:NEGOCIO, empleadoId:emp.id, empleadoNombre:emp.nombre,
     fecha:hoy, totalVentas:total, cantidadVentas:ss.length,
     salario, pctSalario:salaryPct, desglose:{cash, transfer}, timestamp:Date.now()
   })
   await registrarAudit('Cierre de día', `${emp.nombre} · Ventas: ${money(total)} · Salario: ${money(salario)} CUP (${salaryPct}%)`)
-  encolar({ tipo:'cierre_dia', empleadoId:emp.id, empleadoNombre:emp.nombre, fecha:hoy, totalVentas:total, salario, pctSalario:salaryPct, desglose:{cash, transfer} })
+  await encolar('cierre_dia', { uid:cierreUid, empleadoId:emp.id, empleadoNombre:emp.nombre, fecha:hoy, totalVentas:total, cantidadVentas:ss.length, salario, pctSalario:salaryPct, desglose:{cash, transfer} })
   closeModal('cierreDiaModal')
   toast('Cierre registrado — Salario: ' + money(salario) + ' CUP')
   renderAll()
@@ -1157,7 +1163,7 @@ function openEmpleadoModal(id = null) {
       $('empleadoNombre').value      = e.nombre
       $('empleadoTelefono').value    = e.telefono || ''
       $('empleadoFechaInicio').value = e.fechaInicio || ''
-      $('empleadoPin').value         = e.pin
+      $('empleadoPin').value         = e.pin ?? ''
     })
   }
   openModal('empleadoModal')
@@ -1166,17 +1172,31 @@ function openEmpleadoModal(id = null) {
 async function saveEmpleado() {
   const nombre = $('empleadoNombre').value.trim()
   const pin    = String($('empleadoPin').value).trim()
-  if (!nombre)               { toast('El nombre es obligatorio', false); return }
-  if (!/^\d{4}$/.test(pin)) { toast('El PIN debe ser exactamente 4 dígitos', false); return }
-  const id   = $('empleadoId').value
-  const data = { negocio:NEGOCIO, nombre, telefono:$('empleadoTelefono').value.trim(), fechaInicio:$('empleadoFechaInicio').value, pin, activo:1 }
-  if (id) {
-    await db.empleados.update(Number(id), data)
+  const id     = $('empleadoId').value
+  const prev   = id ? await db.empleados.get(Number(id)) : null
+  if (!nombre)                          { toast('El nombre es obligatorio', false); return }
+  if (!prev && !/^\d{4}$/.test(pin))    { toast('El PIN debe ser exactamente 4 dígitos', false); return }
+  if (pin && !/^\d{4}$/.test(pin))      { toast('El PIN debe ser exactamente 4 dígitos', false); return }
+
+  // El servidor solo recibe hash+salt. Si se edita sin escribir PIN, se conserva el actual.
+  let pin_salt = prev?.pin_salt, pin_hash = prev?.pin_hash
+  if (pin) { pin_salt = nuevoSalt(); pin_hash = await hashPin(pin, pin_salt) }
+
+  const data = {
+    negocio:NEGOCIO, uid: prev?.uid || crypto.randomUUID(), nombre,
+    telefono:$('empleadoTelefono').value.trim(), fechaInicio:$('empleadoFechaInicio').value,
+    pin: pin || prev?.pin, pin_hash, pin_salt,
+    activo: prev ? prev.activo : 1          // antes: editar SIEMPRE reactivaba al empleado
+  }
+  let emp
+  if (prev) {
+    await db.empleados.update(prev.id, data); emp = {...prev, ...data}
     await registrarAudit('Empleado editado', nombre); toast('Empleado actualizado')
   } else {
-    await db.empleados.add(data)
+    const nuevoId = await db.empleados.add(data); emp = {...data, id: nuevoId}
     await registrarAudit('Empleado creado', nombre); toast('Empleado creado')
   }
+  await encolarEmpleado(emp)
   closeModal('empleadoModal'); renderEmpleados()
 }
 
@@ -1184,6 +1204,7 @@ async function toggleEmpleado(id) {
   const e = await db.empleados.get(id); if (!e) return
   const nuevoEstado = e.activo ? 0 : 1
   await db.empleados.update(id, { activo: nuevoEstado })
+  await encolarEmpleado({ ...e, activo: nuevoEstado })
   await registrarAudit(nuevoEstado ? 'Empleado reactivado' : 'Empleado desactivado', e.nombre)
   toast(nuevoEstado ? e.nombre + ' reactivado' : e.nombre + ' desactivado')
   renderEmpleados()
@@ -1192,6 +1213,7 @@ async function toggleEmpleado(id) {
 async function deleteEmpleado(id) {
   const e = await db.empleados.get(id); if (!e) return
   if (!confirm('¿Eliminar a ' + e.nombre + '? Sus ventas y cierres históricos se conservan.')) return
+  await encolarEmpleado(e, 'eliminar')
   await db.empleados.delete(id)
   await registrarAudit('Empleado eliminado', e.nombre); toast('Empleado eliminado'); renderEmpleados()
 }
@@ -1202,7 +1224,7 @@ async function renderEmpleados() {
     ? lista.map(e => `
         <tr>
           <td class="td-strong">${e.nombre}</td><td>${e.telefono || '—'}</td>
-          <td>${e.fechaInicio || '—'}</td><td><code>${e.pin}</code></td>
+          <td>${e.fechaInicio || '—'}</td><td><code>${e.pin ?? '••••'}</code></td>
           <td><span class="badge ${e.activo ? 'badge-green' : 'badge-red'}">${e.activo ? 'Activo' : 'Inactivo'}</span></td>
           <td>
             <button class="btn-sm" onclick="openEmpleadoModal(${e.id})">Editar</button>
@@ -1254,6 +1276,7 @@ Object.assign(window, {
 
 ;(async () => {
   try {
+    await iniciarDispositivo()      // fija NEGOCIO/PIN reales y migra los datos locales viejos
     await cargarDatos()
     await loadConfig()
   } catch (e) {
@@ -1275,8 +1298,10 @@ Object.assign(window, {
 
   renderAll()
   actualizarIndicador(navigator.onLine)
-  setTimeout(() => intentarSync(), 2000)
-  setInterval(() => { if (navigator.onLine) intentarSync() }, 30000)
+  alCambiarDatos(async () => { await cargarDatos(); fillSelects(); renderAll() })
+  $('syncTxt')?.addEventListener('click', async () => { await reintentarFallidos(); sincronizar() })
+  setTimeout(() => sincronizar(), 1500)
+  setInterval(() => { if (navigator.onLine) sincronizar() }, 30000)
 })()
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
