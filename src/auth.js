@@ -1,4 +1,5 @@
 import { db, getConfig } from './db.js'
+import { hashPin } from './pin.js'
 export { NEGOCIO, PIN_ADMIN } from './db.js'
 
 export function isAdmin() {
@@ -11,8 +12,8 @@ export function getEmployee() {
 }
 
 export async function loginAdmin(pin) {
-  const pinGuardado = await getConfig('pin_admin') || '1234'
-  if (pin !== pinGuardado) return false
+  const pinGuardado = await getConfig('pin_admin')
+  if (!pinGuardado || pin !== pinGuardado) return false
   sessionStorage.setItem('mercaito_role', 'admin')
   sessionStorage.removeItem('mercaito_employee')
   return true
@@ -20,7 +21,15 @@ export async function loginAdmin(pin) {
 
 export async function loginEmployee(empleadoId, pin) {
   const emp = await db.empleados.get(empleadoId)
-  if (!emp || !emp.activo || emp.pin !== pin) return false
+  if (!emp || !emp.activo) return false
+
+  // Empleados bajados del servidor solo traen hash+salt; los creados en este
+  // dispositivo conservan además el PIN local (para que el admin lo vea).
+  const ok = (emp.pin_hash && emp.pin_salt)
+    ? (await hashPin(pin, emp.pin_salt)) === emp.pin_hash
+    : emp.pin === pin
+  if (!ok) return false
+
   sessionStorage.setItem('mercaito_role', 'employee')
   sessionStorage.setItem('mercaito_employee', JSON.stringify({
     id: emp.id,
