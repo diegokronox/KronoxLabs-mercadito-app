@@ -2,7 +2,7 @@ import './style.css'
 import { db } from './db.js'
 import { NEGOCIO, PIN_ADMIN, loginEmployee, getEmployee, logout } from './auth.js'
 import { getConfig, setConfig } from './db.js'
-import { encolar, encolarProducto, encolarEmpleado, sincronizar, iniciarDispositivo, alCambiarDatos, reintentarFallidos, actualizarIndicador } from './sync.js'
+import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, sincronizar, iniciarDispositivo, alCambiarDatos, reintentarFallidos, actualizarIndicador } from './sync.js'
 import { hashPin, nuevoSalt } from './pin.js'
 
 const CATS = ['Alimentos','Bebidas','Lácteos','Cárnicos','Aseo','Limpieza','Dulcería','Café','Bazar']
@@ -512,11 +512,12 @@ async function checkout() {
   const method = payMethod === 'transfer' ? 'transfer' : (transfer > 0 && cashDue > 0 ? 'mixed' : 'cash')
   const emp = getEmployee()
   const sale = {
-    uid: crypto.randomUUID(),
+    uid: crypto.randomUUID(), ts: new Date().toISOString(),
     negocio:NEGOCIO, date:dateISO(), time:nowTime(),
     items: cart.map(x => ({...x, producto_uid: products.find(p => p.id === x.id)?.uid})), total, method,
     cashAmount:cashDue, transferAmount:transfer, received, change,
     empleadoId:     emp?.id || null,
+    empleado_uid:   emp?.uid || null,
     empleadoNombre: emp?.nombre || 'Empleado',
     employee:       emp?.nombre || 'Empleado',
     status: 'active'
@@ -527,7 +528,7 @@ async function checkout() {
     p.stock -= it.qty; await db.productos.put(p)
   }
   await registrarAudit('Venta registrada', money(total) + ' · ' + sale.employee)
-  await encolar('venta', sale)
+  await encolarVenta(sale)
   showCobroModal(sale)
   cart = []
   if ($('received'))       $('received').value = ''
@@ -804,11 +805,11 @@ async function savePurchase() {
     const p = l.id
       ? products.find(x => x.id === l.id)
       : products.find(x => x.n.toLowerCase() === l.name.toLowerCase())
-    if (p) { p.stock += l.qty; p.cost = l.cost; p.price = l.price; await db.productos.put(p); await encolarProducto(p) }
+    if (p) { p.stock += l.qty; p.cost = l.cost; p.price = l.price; await db.productos.put(p); l.producto_uid = p.uid }
     else {
       const np = {negocio:NEGOCIO, uid: crypto.randomUUID(), n:l.name, cat:l.cat||'Alimentos', price:l.price, cost:l.cost, stock:l.qty, expiry:''}
       const newId = await db.productos.add(np); np.id = newId; products.push(np)
-      await encolarProducto(np)
+      l.producto_uid = np.uid
     }
   }
   const purchase = {
@@ -819,7 +820,7 @@ async function savePurchase() {
   }
   const fId = await db.facturas.add(purchase); purchase.id = fId; purchases.push(purchase)
   await registrarAudit('Factura registrada', invoice + ' · ' + supplier)
-  await encolar('factura', purchase)
+  await encolarFactura(purchase)
   closeModal('purchaseModal'); fillSelects(); renderAll(); toast('Factura registrada — inventario actualizado')
 }
 
@@ -836,6 +837,7 @@ async function deletePurchase(id) {
       await db.productos.put(p)
     }
   }
+  await encolarFactura(purchase, 'eliminar')
   await db.facturas.delete(id)
   purchases = purchases.filter(x => x.id !== id)
   await registrarAudit('Factura eliminada', purchase.invoice + ' · ' + purchase.supplier)
@@ -914,6 +916,7 @@ async function saveSaleEdit() {
   sale.items = newItems; sale.total = newTotal; sale.transferAmount = transfer
   sale.cashAmount = cashDue; sale.received = received; sale.change = change; sale.method = method
   await db.ventas.put(sale)
+  await encolarVentaCorregida(sale, reason)
   await registrarAudit('Venta corregida', 'Venta #' + sale.id + ' · ' + reason)
   closeModal('editSaleModal'); renderAll(); toast('Cambio guardado y registrado')
 }
