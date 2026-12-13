@@ -8,20 +8,17 @@ const TIMEOUT_MS       = 20000
 const TAM_LOTE         = 50
 const MAX_INTENTOS     = 25      // respuestas de error del servidor antes de dar la operación por fallida
 
-// ⚠ Pon esto en true SOLO cuando sync-ventas / sync-facturas descuenten y sumen el stock
-// en el servidor. Mientras sea false, la bajada NO sobrescribe el stock de productos que
-// ya existen en el dispositivo (solo lo toma al crear el producto localmente).
-const APLICAR_STOCK_REMOTO = false
+// Operaciones que cambian stock: mientras haya alguna pendiente (o fallida) en este dispositivo,
+// la bajada NO pisa el stock local (el servidor aún no la ha contado).
+const STOCK_OPS = new Set(['venta', 'venta_corregir', 'factura', 'ajuste_stock'])
 
 // Estados de cola_sync.enviado
 const PENDIENTE = 0, ENVIADO = 1, FALLIDO = 2
 
-// producto / empleado / ajuste_stock → un solo endpoint por lotes (sync-push)
-const TIPOS_LOTE = new Set(['producto', 'empleado', 'ajuste_stock'])
+// Un solo endpoint por lotes (sync-push) para todo esto:
+const TIPOS_LOTE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura'])
 // flujos anteriores: todavía no migrados a sync-push
 const RUTAS_LEGACY = {
-  venta:      { path: 'sync-ventas',      campo: 'venta' },
-  factura:    { path: 'sync-facturas',    campo: 'factura' },
   incidencia: { path: 'sync-incidencias', campo: 'incidencia' }
   // cierre_dia: aún no existe flujo en n8n → queda en cola hasta que exista
 }
@@ -70,9 +67,45 @@ const payloadEmpleado = e => ({
   activo: e.activo ? 1 : 0, pin_hash: e.pin_hash, pin_salt: e.pin_salt
 })
 
+// Hora real de la venta. Las ventas nuevas traen `ts`; las viejas solo `date` + `time` ("14:32").
+function tsDeVenta(s) {
+  if (s.ts) return s.ts
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(s.time || '').trim())
+  if (!m || !s.date) return undefined
+  const d = new Date(`${s.date}T${m[1].padStart(2, '0')}:${m[2]}:00`)
+  return isNaN(d) ? undefined : d.toISOString()
+}
+
+async function empleadoUidDe(s) {
+  if (s.empleado_uid) return s.empleado_uid
+  if (s.empleadoId) { const e = await db.empleados.get(s.empleadoId); return e?.uid || null }
+  return null
+}
+
+// extra: p.ej. { sin_stock: true } (operación anterior a la migración: el stock del servidor ya la incluye)
+async function payloadVenta(s, extra = {}) {
+  return {
+    uid: s.uid, date: s.date, ts: tsDeVenta(s), total: s.total, method: s.method,
+    cashAmount: s.cashAmount, transferAmount: s.transferAmount, received: s.received, change: s.change,
+    empleado_uid: await empleadoUidDe(s),
+    items: (s.items || []).map(it => ({
+      producto_uid: it.producto_uid, n: it.n, price: it.price, cost: it.cost || 0, qty: it.qty })),
+    ...extra
+  }
+}
+
+function payloadFactura(p, extra = {}) {
+  return {
+    uid: p.uid, invoice: p.invoice, supplier: p.supplier, date: p.date, total: p.total,
+    lines: (p.lines || []).map(l => ({
+      producto_uid: l.producto_uid, name: l.name, cat: l.cat || 'Alimentos', qty: l.qty, cost: l.cost, price: l.price })),
+    ...extra
+  }
+}
+
 function nuevoItem(negocio, tipo, dato, accion = 'guardar') {
   return {
-    op_id: crypto.randomUUID(), negocio, tipo, accion,
+    op_id: crypto.randomUUID(), negocio, tipo, accion, fmt: 2,
     dato: JSON.stringify(dato), enviado: PENDIENTE, intentos: 0, error: null,
     fecha: new Date().toISOString()
   }
@@ -104,6 +137,22 @@ export async function encolarProducto(p, accion = 'guardar', stockAnterior = nul
   }
 }
 
+// Venta nueva. El stock del servidor baja al llegar; la venta se registra siempre.
+export async function encolarVenta(sale) {
+  await encolar('venta', await payloadVenta(sale), 'guardar')
+}
+
+// Venta editada desde "Editar" (cantidades, cobro). El servidor devuelve el stock anterior y descuenta el nuevo.
+export async function encolarVentaCorregida(sale, motivo) {
+  await encolar('venta_corregir', await payloadVenta(sale, { reason: motivo }), 'guardar')
+}
+
+// Compra (factura). Suma stock y crea los productos nuevos que traiga, UNA sola vez, en el servidor.
+// accion: 'guardar' | 'eliminar' (al eliminar, el servidor descuenta el stock de las líneas).
+export async function encolarFactura(purchase, accion = 'guardar') {
+  await encolar('factura', payloadFactura(purchase), accion)
+}
+
 export async function encolarEmpleado(e, accion = 'guardar') {
   await encolar('empleado', accion === 'eliminar' ? { uid: e.uid } : payloadEmpleado(e), accion)
 }
@@ -129,6 +178,7 @@ export async function iniciarDispositivo() {
   fijarNegocio(id)
   fijarPinAdmin(await getConfig('pin_admin'))
   await migrarLocal(id)
+  await migrarV2(id)
   return id
 }
 
@@ -186,6 +236,40 @@ async function migrarLocal(negocio) {
   })
 
   await setConfig('migracion_sync_v1', new Date().toISOString())
+}
+
+// Se ejecuta UNA vez: las ventas y compras que quedaron pendientes (o fallidas) en el formato
+// anterior se reconstruyen desde los datos locales y pasan a viajar por sync-push.
+// Las anteriores a la migración v1 de este dispositivo se marcan sin_stock: su efecto en el stock
+// ya estaba dentro del stock que ese dispositivo subió al servidor (no se descuentan dos veces).
+async function migrarV2(negocio) {
+  if (await getConfig('migracion_sync_v2')) return
+  const corte = Date.parse(await getConfig('migracion_sync_v1') || '')
+
+  await db.transaction('rw', [db.ventas, db.facturas, db.empleados, db.cola_sync], async () => {
+    const items = await db.cola_sync.where('negocio').equals(negocio).toArray()
+    for (const it of items) {
+      if (it.fmt === 2 || (it.tipo !== 'venta' && it.tipo !== 'factura')) continue
+      if (it.enviado !== PENDIENTE && it.enviado !== FALLIDO) continue
+      const viejo = parseDato(it)
+      const anterior = !(Date.parse(it.fecha) >= corte)     // sin fecha válida → se trata como anterior
+      let nuevo = null
+      if (viejo) {
+        const tabla = it.tipo === 'venta' ? db.ventas : db.facturas
+        const local = (viejo.uid && await tabla.where('uid').equals(viejo.uid).first())
+                   || (viejo.id != null ? await tabla.get(viejo.id) : null)
+        if (local) {
+          const extra = anterior ? { sin_stock: true } : {}
+          nuevo = it.tipo === 'venta' ? await payloadVenta(local, extra) : payloadFactura(local, extra)
+        }
+      }
+      await db.cola_sync.delete(it.id)
+      // Se vuelve a encolar AL FINAL: así viaja después de los productos y empleados que referencia
+      // (la cola se envía en orden de id). Si ya no existe localmente, simplemente no se reenvía.
+      if (nuevo) await db.cola_sync.add(nuevoItem(negocio, it.tipo, nuevo))
+    }
+  })
+  await setConfig('migracion_sync_v2', new Date().toISOString())
 }
 
 // ── Sincronización (subida + bajada) ────────────────────────────────────
@@ -259,17 +343,21 @@ async function subirPendientes(negocio_id) {
   }
 }
 
-// Ids de filas con cambios locales aún sin subir: la bajada no las pisa
-async function uidsConCambiosLocales(negocio_id) {
+// uids de filas con cambios locales aún sin subir (la bajada no las pisa) y si hay
+// operaciones de stock pendientes/fallidas (entonces la bajada tampoco pisa el stock local).
+async function pendientesLocales(negocio_id) {
   const uids = new Set()
-  const pend = await db.cola_sync.where('[negocio+enviado]').equals([negocio_id, PENDIENTE]).toArray()
-  for (const it of pend) {
-    if (!TIPOS_LOTE.has(it.tipo)) continue
+  let stockPendiente = false
+  const todos = await db.cola_sync.where('negocio').equals(negocio_id).toArray()
+  for (const it of todos) {
+    if (it.enviado === ENVIADO) continue
+    if (STOCK_OPS.has(it.tipo)) stockPendiente = true
+    if (it.enviado !== PENDIENTE || !TIPOS_LOTE.has(it.tipo)) continue
     const d = parseDato(it)
     const u = d?.uid || d?.producto_uid
-    if (u) uids.add(u)
+    if (u && (it.tipo === 'producto' || it.tipo === 'empleado' || it.tipo === 'ajuste_stock')) uids.add(u)
   }
-  return uids
+  return { uids, stockPendiente }
 }
 
 export async function bajarCambios(negocio_id) {
@@ -282,8 +370,8 @@ export async function bajarCambios(negocio_id) {
       throw new Error(msg === 'licencia_inactiva' ? 'Licencia inactiva o vencida' : `Bajada falló: ${msg}`)
     }
     const j = r.json
-    const protegidos = await uidsConCambiosLocales(negocio_id)
-    cambios += await aplicarPagina(negocio_id, j, protegidos)
+    const { uids, stockPendiente } = await pendientesLocales(negocio_id)
+    cambios += await aplicarPagina(negocio_id, j, uids, stockPendiente)
     cursor = Number(j.max_seq) || cursor
     await setConfig('sync_cursor', cursor)
     if (!j.has_more) break
@@ -291,7 +379,7 @@ export async function bajarCambios(negocio_id) {
   return cambios
 }
 
-async function aplicarPagina(negocio_id, j, protegidos) {
+async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
   let n = 0
   await db.transaction('rw', db.productos, db.empleados, async () => {
     for (const r of j.productos || []) {
@@ -305,7 +393,7 @@ async function aplicarPagina(negocio_id, j, protegidos) {
         negocio: negocio_id, uid: r.uid,
         n: limpiar(r.nombre), cat: limpiarAttr(r.categoria) || 'Alimentos',   // solo la categoría va dentro de un onclick="...'${c}'..."
         price: Number(r.precio_venta), cost: Number(r.costo_unitario || 0),
-        stock: (local && !APLICAR_STOCK_REMOTO) ? local.stock : Number(r.stock || 0),
+        stock: (local && stockPendiente) ? local.stock : Number(r.stock || 0),
         expiry: r.fecha_caducidad || ''
       }
       if (local) await db.productos.update(local.id, nuevo)
