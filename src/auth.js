@@ -33,6 +33,7 @@ export async function loginEmployee(empleadoId, pin) {
   sessionStorage.setItem('mercaito_role', 'employee')
   sessionStorage.setItem('mercaito_employee', JSON.stringify({
     id: emp.id,
+    uid: emp.uid,
     nombre: emp.nombre,
     telefono: emp.telefono,
     fechaInicio: emp.fechaInicio
