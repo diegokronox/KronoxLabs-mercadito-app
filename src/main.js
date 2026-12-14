@@ -2,7 +2,7 @@ import './style.css'
 import { db } from './db.js'
 import { NEGOCIO, PIN_ADMIN, loginEmployee, getEmployee, logout } from './auth.js'
 import { getConfig, setConfig } from './db.js'
-import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, sincronizar, iniciarDispositivo, alCambiarDatos, reintentarFallidos, actualizarIndicador } from './sync.js'
+import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, encolarConfig, sincronizar, iniciarDispositivo, alCambiarDatos, reintentarFallidos, actualizarIndicador } from './sync.js'
 import { hashPin, nuevoSalt } from './pin.js'
 
 const CATS = ['Alimentos','Bebidas','Lácteos','Cárnicos','Aseo','Limpieza','Dulcería','Café','Bazar']
@@ -1050,6 +1050,7 @@ async function saveSalaryPct(pct) {
   if (cfg) await db.config.update(cfg.id, { valor: pct })
   else await db.config.add({ clave: 'salaryPct', valor: pct })
   salaryPct = pct
+  await encolarConfig('salaryPct', pct)
   renderConfigSalarios()
   await registrarAudit('Configuración de salario', 'Nuevo porcentaje: ' + pct + '%')
   toast('Porcentaje actualizado: ' + pct + '%')
@@ -1124,7 +1125,7 @@ async function confirmarCierreDia() {
     salario, pctSalario:salaryPct, desglose:{cash, transfer}, timestamp:Date.now()
   })
   await registrarAudit('Cierre de día', `${emp.nombre} · Ventas: ${money(total)} · Salario: ${money(salario)} CUP (${salaryPct}%)`)
-  await encolar('cierre_dia', { uid:cierreUid, empleadoId:emp.id, empleadoNombre:emp.nombre, fecha:hoy, totalVentas:total, cantidadVentas:ss.length, salario, pctSalario:salaryPct, desglose:{cash, transfer} })
+  await encolar('cierre_dia', { uid:cierreUid, empleado_uid:emp.uid, empleadoId:emp.id, empleadoNombre:emp.nombre, fecha:hoy, totalVentas:total, cantidadVentas:ss.length, salario, pctSalario:salaryPct, desglose:{cash, transfer} })
   closeModal('cierreDiaModal')
   toast('Cierre registrado — Salario: ' + money(salario) + ' CUP')
   renderAll()
@@ -1301,7 +1302,7 @@ Object.assign(window, {
 
   renderAll()
   actualizarIndicador(navigator.onLine)
-  alCambiarDatos(async () => { await cargarDatos(); fillSelects(); renderAll() })
+  alCambiarDatos(async () => { await cargarDatos(); await loadConfig(); renderConfigSalarios(); fillSelects(); renderAll() })
   $('syncTxt')?.addEventListener('click', async () => { await reintentarFallidos(); sincronizar() })
   setTimeout(() => sincronizar(), 1500)
   setInterval(() => { if (navigator.onLine) sincronizar() }, 30000)
