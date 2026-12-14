@@ -16,11 +16,12 @@ const STOCK_OPS = new Set(['venta', 'venta_corregir', 'factura', 'ajuste_stock']
 const PENDIENTE = 0, ENVIADO = 1, FALLIDO = 2
 
 // Un solo endpoint por lotes (sync-push) para todo esto:
-const TIPOS_LOTE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura'])
+const TIPOS_LOTE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura', 'cierre_dia', 'config'])
+// Operaciones cuyo uid protege la fila local mientras estén pendientes (la bajada no la pisa)
+const PROTEGE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura', 'cierre_dia'])
 // flujos anteriores: todavía no migrados a sync-push
 const RUTAS_LEGACY = {
   incidencia: { path: 'sync-incidencias', campo: 'incidencia' }
-  // cierre_dia: aún no existe flujo en n8n → queda en cola hasta que exista
 }
 const tieneRuta = tipo => TIPOS_LOTE.has(tipo) || !!RUTAS_LEGACY[tipo]
 
@@ -151,6 +152,11 @@ export async function encolarVentaCorregida(sale, motivo) {
 // accion: 'guardar' | 'eliminar' (al eliminar, el servidor descuenta el stock de las líneas).
 export async function encolarFactura(purchase, accion = 'guardar') {
   await encolar('factura', payloadFactura(purchase), accion)
+}
+
+// Configuración compartida del negocio (hoy solo el porcentaje de salario).
+export async function encolarConfig(clave, valor) {
+  await encolar('config', { clave, valor }, 'guardar')
 }
 
 export async function encolarEmpleado(e, accion = 'guardar') {
@@ -313,6 +319,11 @@ async function subirPendientes(negocio_id) {
     for (const it of delLote.slice(i, i + TAM_LOTE)) {
       const dato = parseDato(it)
       if (!dato) { await registrarFallo(it, 'dato ilegible', true); continue }
+      // cierres hechos antes de esta versión: solo traen el id local del empleado → se completa con su uid
+      if (it.tipo === 'cierre_dia' && !dato.empleado_uid && dato.empleadoId != null) {
+        const e = await db.empleados.get(dato.empleadoId)
+        if (e?.uid) dato.empleado_uid = e.uid
+      }
       lote.push({ it, op: { op_id: it.op_id, tipo: it.tipo, accion: it.accion || 'guardar', dato } })
     }
     if (!lote.length) continue
@@ -354,8 +365,9 @@ async function pendientesLocales(negocio_id) {
     if (STOCK_OPS.has(it.tipo)) stockPendiente = true
     if (it.enviado !== PENDIENTE || !TIPOS_LOTE.has(it.tipo)) continue
     const d = parseDato(it)
+    if (it.tipo === 'config') { if (d?.clave) uids.add('config:' + d.clave); continue }
     const u = d?.uid || d?.producto_uid
-    if (u && (it.tipo === 'producto' || it.tipo === 'empleado' || it.tipo === 'ajuste_stock')) uids.add(u)
+    if (u && PROTEGE.has(it.tipo)) uids.add(u)
   }
   return { uids, stockPendiente }
 }
@@ -379,9 +391,13 @@ export async function bajarCambios(negocio_id) {
   return cambios
 }
 
+const METODO_LOCAL = { efectivo: 'cash', transferencia: 'transfer', mixto: 'mixed' }
+const horaCorta = iso => new Date(iso).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })   // igual que nowTime() de main.js
+const fechaHora = iso => new Date(iso).toLocaleString('es')                                               // igual que stamp() de main.js
+
 async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
   let n = 0
-  await db.transaction('rw', db.productos, db.empleados, async () => {
+  await db.transaction('rw', [db.productos, db.empleados, db.ventas, db.facturas, db.cierres, db.config], async () => {
     for (const r of j.productos || []) {
       if (protegidos.has(r.uid)) continue
       const local = await db.productos.where('uid').equals(r.uid).first()
@@ -420,6 +436,109 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
       } else {
         await db.empleados.add(nuevo)
       }
+      n++
+    }
+
+    // uid → fila local, para reconstruir ventas, compras y cierres con los ids de ESTE dispositivo
+    const hayRelacionados = (j.ventas?.length || 0) + (j.facturas?.length || 0) + (j.cierres?.length || 0) > 0
+    const prodPorUid = new Map(), empPorUid = new Map()
+    if (hayRelacionados) {
+      for (const p of await db.productos.where('negocio').equals(negocio_id).toArray()) prodPorUid.set(p.uid, p)
+      for (const e of await db.empleados.where('negocio').equals(negocio_id).toArray()) empPorUid.set(e.uid, e)
+    }
+
+    // ── ventas (con sus artículos y su historial de correcciones). NUNCA tocan stock ni encolan nada.
+    const firmaVenta = v => JSON.stringify([v.total, v.method, v.cashAmount, v.transferAmount, v.received, v.change,
+      v.status, v.empleadoId ?? null, (v.items || []).map(i => [i.n, i.qty, i.price]), (v.changes || []).length])
+    for (const r of j.ventas || []) {
+      if (protegidos.has(r.uid)) continue
+      const emp = r.empleado_uid ? empPorUid.get(r.empleado_uid) : null
+      const quien = emp?.nombre || limpiar(r.empleado_nombre) || 'Empleado'
+      const venta = {
+        negocio: negocio_id, uid: r.uid, date: r.fecha, time: horaCorta(r.hora), ts: r.hora,
+        items: (r.items || []).map(i => ({
+          id: prodPorUid.get(i.producto_uid)?.id ?? null, producto_uid: i.producto_uid || null,
+          n: limpiar(i.nombre), price: Number(i.precio_unitario), cost: Number(i.costo_unitario || 0), qty: Number(i.cantidad) })),
+        total: Number(r.total), method: METODO_LOCAL[r.metodo_pago] || 'cash',
+        cashAmount: Number(r.monto_efectivo || 0), transferAmount: Number(r.monto_transferencia || 0),
+        received: Number(r.efectivo_recibido || 0), change: Number(r.vuelto || 0),
+        empleadoId: emp?.id ?? null, empleado_uid: r.empleado_uid || null,
+        empleadoNombre: quien, employee: quien,
+        status: r.estado === 'anulada' ? 'void' : 'active'
+      }
+      const cambios = (r.correcciones || []).map(c => ({
+        date: fechaHora(c.fecha), employee: limpiar(c.empleado) || 'Empleado', reason: limpiar(c.motivo),
+        before: c.antes || { items: [], total: 0 }, after: c.despues || { items: [], total: 0 } }))
+      const local = await db.ventas.where('uid').equals(r.uid).first()
+      if (cambios.length > (local?.changes || []).length) venta.changes = cambios     // si el local tiene el mismo historial, se conserva
+      if (local) {
+        if (firmaVenta({ ...local, ...venta }) === firmaVenta(local)) continue
+        await db.ventas.update(local.id, venta)
+      } else {
+        await db.ventas.add(venta)
+      }
+      n++
+    }
+
+    // ── compras (facturas). Eliminar una compra en otro dispositivo la quita aquí; el stock llega con los productos.
+    for (const r of j.facturas || []) {
+      if (protegidos.has(r.uid)) continue
+      let local = await db.facturas.where('uid').equals(r.uid).first()
+      if (!local) local = await db.facturas.where('negocio').equals(negocio_id).filter(f => f.invoice === r.invoice).first()
+      if (r.deleted_at) {
+        if (local) { await db.facturas.delete(local.id); n++ }
+        continue
+      }
+      const factura = {
+        negocio: negocio_id, uid: r.uid, date: r.fecha, supplier: limpiar(r.supplier), invoice: limpiar(r.invoice),
+        total: Number(r.total),
+        lines: (r.lines || []).map(l => {
+          const p = prodPorUid.get(l.producto_uid)
+          return { id: p?.id, producto_uid: l.producto_uid || null, name: limpiar(l.nombre), cat: p?.cat || 'Alimentos',
+                   qty: Number(l.cantidad), cost: Number(l.costo_unitario), price: Number(l.precio_venta) }
+        })
+      }
+      if (local) {
+        if (local.uid === factura.uid && local.invoice === factura.invoice && Number(local.total) === factura.total
+            && (local.lines || []).length === factura.lines.length) continue
+        await db.facturas.update(local.id, factura)
+      } else {
+        await db.facturas.add(factura)
+      }
+      n++
+    }
+
+    // ── cierres de día
+    for (const r of j.cierres || []) {
+      if (protegidos.has(r.uid)) continue
+      const emp = r.empleado_uid ? empPorUid.get(r.empleado_uid) : null
+      const cierre = {
+        negocio: negocio_id, uid: r.uid, empleadoId: emp?.id ?? null, empleado_uid: r.empleado_uid || null,
+        empleadoNombre: emp?.nombre || limpiar(r.empleado_nombre) || 'Empleado', fecha: r.fecha,
+        totalVentas: Number(r.total_ventas), cantidadVentas: Number(r.cantidad_ventas), salario: Number(r.salario),
+        pctSalario: Number(r.porcentaje_salario),
+        desglose: { cash: Number(r.monto_efectivo), transfer: Number(r.monto_transferencia) },
+        timestamp: Date.parse(r.created_at) || Date.now()
+      }
+      const local = await db.cierres.where('uid').equals(r.uid).first()
+      if (local) {
+        if (local.totalVentas === cierre.totalVentas && local.salario === cierre.salario
+            && local.cantidadVentas === cierre.cantidadVentas && local.empleadoId === cierre.empleadoId) continue
+        await db.cierres.update(local.id, cierre)
+      } else {
+        await db.cierres.add(cierre)
+      }
+      n++
+    }
+
+    // ── configuración compartida (porcentaje de salario)
+    for (const r of j.config || []) {
+      if (r.clave !== 'salaryPct' || protegidos.has('config:salaryPct')) continue
+      const valor = Number(r.valor)
+      if (!(valor > 0 && valor <= 100)) continue
+      const local = await db.config.where({ clave: 'salaryPct' }).first()
+      if (local && Number(local.valor) === valor) continue
+      if (local) await db.config.update(local.id, { valor }); else await db.config.add({ clave: 'salaryPct', valor, negocio: 'local' })
       n++
     }
   })
