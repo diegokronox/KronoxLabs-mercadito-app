@@ -2,7 +2,7 @@ import './style.css'
 import { db } from './db.js'
 import { NEGOCIO, PIN_ADMIN, loginEmployee, getEmployee, logout } from './auth.js'
 import { getConfig, setConfig } from './db.js'
-import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, encolarConfig, encolarIncidencia, encolarIncidenciaResuelta, sincronizar, iniciarDispositivo, alCambiarDatos, alConflicto, reintentarFallidos, actualizarIndicador } from './sync.js'
+import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, encolarConfig, encolarIncidencia, encolarIncidenciaResuelta, encolarCierreReabrir, sincronizar, iniciarDispositivo, alCambiarDatos, alConflicto, reintentarFallidos, actualizarIndicador } from './sync.js'
 import { hashPin, nuevoSalt } from './pin.js'
 
 const CATS = ['Alimentos','Bebidas','Lácteos','Cárnicos','Aseo','Limpieza','Dulcería','Café','Bazar']
@@ -20,6 +20,7 @@ const ADMIN_NAV = [
 const EMP_NAV = [
   ['sale','Nueva venta','<svg viewBox="0 0 24 24"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>'],
   ['salarios','Mis salarios','<svg viewBox="0 0 24 24"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>'],
+  ['ultimo','Último cierre','<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>'],
   ['history','Mis ventas','<svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="9" y1="9" x2="15" y2="9"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>'],
   ['issues','Reportar','<svg viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>'],
 ]
@@ -239,6 +240,7 @@ function activateEmployee(emp) {
   $('roleTag').classList.add('emp')
   buildNav(); showPage('sale')
   toast('Bienvenido, ' + emp.nombre)
+  verUltimoCierre(true)      // el empleado que entra ve el último cierre (sin salario) para contrastar datos
 }
 
 function switchToEmployee() { showRoleScreen() }
@@ -246,7 +248,7 @@ function switchToEmployee() { showRoleScreen() }
 function buildNav() {
   const list = role === 'admin' ? ADMIN_NAV : EMP_NAV
   $('nav').innerHTML = list.map(x => `
-    <button class="nav-btn${currentPage === x[0] ? ' active' : ''}" data-page="${x[0]}" onclick="showPage('${x[0]}')">
+    <button class="nav-btn${currentPage === x[0] ? ' active' : ''}" data-page="${x[0]}" onclick="${x[0]==='ultimo' ? 'verUltimoCierre()' : `showPage('${x[0]}')`}">
       <span class="dot"></span>${x[2]}<span>${x[1]}</span>
     </button>`).join('')
   if (role === 'admin') {
@@ -285,7 +287,7 @@ async function renderDashboard() {
   $('a-products').textContent = products.length
   $('a-issues').textContent   = issues.filter(i => i.status === 'open').length
   $('a-stockvalue').textContent = money(products.reduce((a,p) => a + p.cost * p.stock, 0))
-  const cierresHoy = await db.cierres.where({ negocio: NEGOCIO, fecha: dateISO() }).toArray()
+  const cierresHoy = (await db.cierres.where({ negocio: NEGOCIO, fecha: dateISO() }).toArray()).filter(c => c.estado !== 'reabierto')
   const empleadosActivos = await db.empleados.where({ negocio: NEGOCIO, activo: 1 }).toArray()
   const salHoy     = cierresHoy.reduce((a, c) => a + c.salario, 0)
   const pendientes = empleadosActivos.filter(e => !cierresHoy.find(c => c.empleadoId === e.id)).length
@@ -497,6 +499,7 @@ function renderTicket() {
 }
 
 async function checkout() {
+  if (await ventasBloqueadas()) { toast('Ya hiciste tu cierre de hoy. No puedes registrar más ventas.', false); return }
   if (!cart.length) { toast('Añade al menos un producto', false); return }
   const total    = cart.reduce((a,x) => a + x.price * x.qty, 0)
   const transfer = Math.max(0, Number($('transferAmount')?.value || 0))
@@ -577,7 +580,7 @@ async function renderMisSalarios() {
   if (!emp) return
   const p   = $('salarioPeriod')?.value || 'month'
   const now = new Date()
-  const all = await db.cierres.where({ negocio: NEGOCIO, empleadoId: emp.id }).toArray()
+  const all = (await db.cierres.where({ negocio: NEGOCIO, empleadoId: emp.id }).toArray()).filter(c => c.estado !== 'reabierto')
   const filtered = all.filter(c => {
     const d = new Date(c.fecha + 'T12:00:00')
     if (p === 'all') return true
@@ -627,11 +630,13 @@ function badgeIncidencia(i) {
   return i.enviada === false ? '<span class="badge warn">Sin enviar</span>' : '<span class="badge warn">Pendiente</span>'
 }
 
+const tipoIncidencia = t => t === 'reabrir_cierre' ? 'Reapertura de cierre' : t
+
 function renderMyIssues() {
   $('myIssues').innerHTML = issues.length
     ? issues.slice(0,8).map(i => `
       <div class="report-row">
-        <div><b style="font-size:13px">${i.product}</b><br><small style="color:var(--muted)">${i.type} · ${i.date}</small><br><span style="font-size:12px">${i.desc}</span></div>
+        <div><b style="font-size:13px">${i.product}</b><br><small style="color:var(--muted)">${tipoIncidencia(i.type)} · ${i.date}</small><br><span style="font-size:12px">${i.desc}</span></div>
         ${badgeIncidencia(i)}
       </div>`).join('')
     : '<div class="empty">Sin incidencias enviadas.</div>'
@@ -644,9 +649,11 @@ function renderIssues() {
   $('issueRows').innerHTML = arr.map(i => `
     <tr>
       <td class="td-muted" style="font-size:12px">${i.date}</td>
-      <td class="td-strong">${i.product}</td><td>${i.type}</td><td>${i.desc}</td>
+      <td class="td-strong">${i.product}</td><td>${tipoIncidencia(i.type)}</td><td>${i.desc}</td>
       <td>${badgeIncidencia(i)}</td>
-      <td>${i.status==='open'?`<button class="ico-btn" onclick="resolveIssue(${i.id})">Resolver</button>`:'—'}</td>
+      <td>${i.status!=='open' ? '—' : (i.type==='reabrir_cierre' && i.cierre_uid
+        ? `<button class="ico-btn" onclick="reabrirCierre(${i.id})">Reabrir cierre</button> <button class="ico-btn" onclick="resolveIssue(${i.id})">Descartar</button>`
+        : `<button class="ico-btn" onclick="resolveIssue(${i.id})">Resolver</button>`)}</td>
     </tr>`).join('') || '<tr><td colspan="6" class="empty">Sin incidencias.</td></tr>'
 }
 
@@ -856,9 +863,12 @@ async function deletePurchase(id) {
   fillSelects(); renderAll(); toast('Factura eliminada — inventario ajustado')
 }
 
-function openSaleEdit(id) {
+async function openSaleEdit(id) {
   const sale = sales.find(x => x.id === id)
   if (!sale || sale.status === 'void') return
+  if (role === 'employee' && await cierreVigenteDe(getEmployee(), sale.date)) {
+    toast('Ese día ya está cerrado. Pide al administrador que reabra el cierre para corregirlo.', false); return
+  }
   editingSaleId = id; $('editReason').value = ''
   $('editTransfer').value = Number(sale.transferAmount ?? (sale.method==='transfer' ? sale.total : 0))
   $('editReceived').value = Number(sale.received ?? sale.cashAmount ?? 0)
@@ -994,7 +1004,7 @@ async function renderReports() {
       <td>${s.method==='mixed'?'Mixto':s.method==='cash'?'Efectivo':'Transferencia'}</td>
       <td class="td-strong">${money(s.total)}</td>
     </tr>`).join('') || '<tr><td colspan="5" class="empty">Sin operaciones.</td></tr>'
-  const cierres = await db.cierres.where({ negocio: NEGOCIO }).toArray()
+  const cierres = (await db.cierres.where({ negocio: NEGOCIO }).toArray()).filter(c => c.estado !== 'reabierto')
   const cierresFiltrados = cierres.filter(c => {
     const d = new Date(c.fecha + 'T12:00:00')
     if (p === 'all') return true
@@ -1078,25 +1088,89 @@ function calcSalary(total) {
   return Math.round(total * (salaryPct / 100))
 }
 
+// ── Cierre del día (opción B) ─────────────────────────────────────────────
+// Un cierre vigente por empleado y día. Tras cerrar, ese empleado no puede vender más ese día.
+// Solo el administrador puede reabrirlo (a partir de una incidencia 'reabrir_cierre'); el cierre reabierto queda como historial.
+const escH = x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+const hhmm = ts => { const d = new Date(ts); return isNaN(d) ? '' : d.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' }) }
+const esDe = (c, emp) => !!emp && ((c.empleado_uid && c.empleado_uid === emp.uid) || c.empleadoId === emp.id)
+
+async function cierreVigenteDe(emp, fecha) {
+  if (!emp) return null
+  const arr = await db.cierres.where('negocio').equals(NEGOCIO).filter(c => c.fecha === fecha && c.estado !== 'reabierto' && esDe(c, emp)).toArray()
+  return arr.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0] || null
+}
+async function ventasBloqueadas() {
+  const emp = getEmployee()
+  return !!(emp && await cierreVigenteDe(emp, dateISO()))
+}
+async function ventasDeCierre(c) {
+  const v = await db.ventas.where('negocio').equals(NEGOCIO)
+    .filter(x => x.date === c.fecha && ((c.empleado_uid && x.empleado_uid === c.empleado_uid) || (c.empleadoId != null && x.empleadoId === c.empleadoId))).toArray()
+  return v.sort((a, b) => String(a.time).localeCompare(String(b.time)))
+}
+function tablaVentasCierre(ventas) {
+  if (!ventas.length) return '<p class="td-muted" style="font-size:13px">Este dispositivo no tiene ventas de este cierre.</p>'
+  return `<div style="max-height:220px;overflow:auto;margin-top:6px"><table style="width:100%;font-size:13px"><thead><tr>
+      <th style="text-align:left">Hora</th><th style="text-align:left">Productos</th><th>Pago</th><th style="text-align:right">Total</th></tr></thead><tbody>` +
+    ventas.map(v => `<tr>
+      <td class="td-muted">${escH(v.time)}</td>
+      <td style="font-size:12px">${(v.items || []).map(i => escH(i.n) + ' ×' + escH(i.qty)).join(', ')}</td>
+      <td>${methodBadge(v.method)}</td>
+      <td style="text-align:right">${v.status === 'void' ? '<span class="badge bad">Anulada</span>' : money(v.total) + (v.changes?.length ? ' <span class="badge info">Corregida</span>' : '')}</td>
+    </tr>`).join('') + '</tbody></table></div>'
+}
+
+async function mostrarCierre(c, { propio }) {
+  const ventas = await ventasDeCierre(c)
+  const activas = ventas.filter(v => v.status !== 'void')
+  const incompleto = activas.length < Number(c.cantidadVentas || 0)
+  $('cierreDiaModal').querySelector('.modal-head h3').textContent = propio ? 'Cierre del día' : 'Último cierre'
+  let cabecera, pie = ''
+  if (propio) {
+    cabecera = `
+      <div style="text-align:center;padding:4px 0 14px">
+        <div class="cobro-ok"><div class="check-circle"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></div></div>
+        <h3 style="margin:0 0 4px">Cierre hecho ✓</h3>
+        <p style="color:var(--muted);margin:0">${escH(c.fecha)} · ${hhmm(c.timestamp)}</p>
+        <p style="margin:8px 0 0;font-size:13px">Ya no puedes registrar más ventas hoy. Tu cierre no se puede editar.</p>
+      </div>`
+    const abierta = await db.incidencias.where('negocio').equals(NEGOCIO).filter(i => i.cierre_uid === c.uid && i.status === 'open').first()
+    pie = abierta
+      ? `<div class="lock-banner" style="margin-top:12px">Solicitud de corrección ${abierta.enviada === false ? 'guardada (se enviará cuando haya conexión)' : 'enviada'}. Espera a que el administrador reabra tu cierre.</div>`
+      : `<details style="margin-top:12px"><summary style="cursor:pointer;font-size:13px">¿Te equivocaste? Solicitar corrección</summary>
+           <textarea class="field" id="reaperturaMotivo" rows="2" placeholder="Qué quieres corregir" style="margin:8px 0"></textarea>
+           <button class="btn" onclick="solicitarReapertura('${escH(c.uid)}')">Pedir al administrador que reabra mi cierre</button></details>`
+  } else {
+    cabecera = `
+      <div style="padding:2px 0 12px">
+        <h3 style="margin:0 0 4px">Cierre de ${escH(c.empleadoNombre)}</h3>
+        <p style="color:var(--muted);margin:0">${escH(c.fecha)} · ${hhmm(c.timestamp)} · solo lectura, para contrastar con tu inventario y tu caja</p>
+      </div>`
+  }
+  $('cierreDiaBody').innerHTML = `${cabecera}
+    <div class="stats" style="grid-template-columns:1fr 1fr">
+      <div class="stat"><label>Ventas</label><strong>${c.cantidadVentas}</strong></div>
+      <div class="stat"><label>Total vendido</label><strong>${money(c.totalVentas)}</strong></div>
+      <div class="stat s-green"><label>Efectivo</label><strong>${money(c.desglose?.cash || 0)}</strong></div>
+      <div class="stat s-blue"><label>Transferencias</label><strong>${money(c.desglose?.transfer || 0)}</strong></div>
+      ${propio ? `<div class="stat" style="grid-column:1/3"><label>Tu salario</label><strong>${money(c.salario)} CUP</strong></div>` : ''}
+    </div>
+    <h4 style="margin:16px 0 4px">Ventas de este cierre</h4>
+    ${tablaVentasCierre(ventas)}
+    ${incompleto ? `<p class="td-muted" style="font-size:12px;margin-top:6px">Este dispositivo solo tiene ${activas.length} de ${c.cantidadVentas} ventas de este cierre. Conéctate para ver todas.</p>` : ''}
+    ${pie}`
+  $('cierreDiaFoot').innerHTML = `<button class="btn primary full" onclick="closeModal('cierreDiaModal')">Entendido</button>`
+  openModal('cierreDiaModal')
+}
+
 async function openCierreDia() {
   const emp = getEmployee()
   if (!emp) { toast('No hay sesión de empleado activa', false); return }
   const hoy = dateISO()
-  const cierreExistente = await db.cierres.where({ negocio: NEGOCIO, empleadoId: emp.id, fecha: hoy }).first()
-  if (cierreExistente) {
-    $('cierreDiaBody').innerHTML = `
-      <div style="text-align:center;padding:16px">
-        <div class="check-circle" style="margin:0 auto 12px"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></div>
-        <h3 style="margin-bottom:8px">Ya cerraste tu día</h3>
-        <p style="color:var(--muted)">Fecha: ${hoy}</p>
-        <div class="stats" style="margin-top:16px;grid-template-columns:1fr 1fr">
-          <div class="stat s-green"><label>Total vendido</label><strong>${money(cierreExistente.totalVentas)}</strong></div>
-          <div class="stat s-blue"><label>Tu salario</label><strong>${money(cierreExistente.salario)} CUP</strong></div>
-        </div>
-      </div>`
-    $('cierreDiaFoot').innerHTML = `<button class="btn primary full" onclick="closeModal('cierreDiaModal')">Cerrar</button>`
-    openModal('cierreDiaModal'); return
-  }
+  const vigente = await cierreVigenteDe(emp, hoy)
+  if (vigente) { await mostrarCierre(vigente, { propio: true }); return }
+  $('cierreDiaModal').querySelector('.modal-head h3').textContent = 'Cierre del día'
   const ss       = todaySales().filter(s => s.empleadoId === emp.id)
   const total    = sum(ss)
   const cash     = ss.reduce((a,s) => a + (s.cashAmount     ?? (s.method==='cash'     ? s.total : 0)), 0)
@@ -1113,34 +1187,100 @@ async function openCierreDia() {
       <p style="color:var(--muted);margin-bottom:4px;font-size:13px">Tu salario de hoy (${salaryPct}%)</p>
       <strong style="font-size:28px;color:var(--green)">${money(salario)} CUP</strong>
       <p style="color:var(--muted);font-size:12px;margin-top:4px">Basado en ${money(total)} vendidos</p>
+    </div>
+    <div class="lock-banner" style="margin-top:14px">
+      <strong>Antes de confirmar:</strong> al cerrar tu día <strong>no podrás registrar más ventas hoy</strong> ni editar tu cierre.
+      Si te equivocas, tendrás que pedir al administrador que lo reabra.
+      ${cart.length ? '<br><strong>Tienes productos en el ticket sin cobrar.</strong>' : ''}
     </div>`
   $('cierreDiaFoot').innerHTML = `
     <button class="btn" onclick="closeModal('cierreDiaModal')">Cancelar</button>
-    <button class="btn primary" onclick="confirmarCierreDia()">Confirmar cierre</button>`
+    <button class="btn primary" onclick="confirmarCierreDia()">Sí, cerrar mi día</button>`
   openModal('cierreDiaModal')
 }
 
 async function confirmarCierreDia() {
   const emp = getEmployee()
   if (!emp) return
-  const hoy      = dateISO()
+  const hoy = dateISO()
+  if (await cierreVigenteDe(emp, hoy)) { await openCierreDia(); return }       // doble toque: no se cierra dos veces
   const ss       = todaySales().filter(s => s.empleadoId === emp.id)
   const total    = sum(ss)
   const cash     = ss.reduce((a,s) => a + (s.cashAmount     ?? (s.method==='cash'     ? s.total : 0)), 0)
   const transfer = ss.reduce((a,s) => a + (s.transferAmount ?? (s.method==='transfer' ? s.total : 0)), 0)
   const salario  = calcSalary(total)
   const cierreUid = crypto.randomUUID()
+  const ts = new Date().toISOString()          // la hora del cierre decide qué ventas llegan "tarde pero válidas"
   await db.cierres.add({
-    uid: cierreUid,
-    negocio:NEGOCIO, empleadoId:emp.id, empleadoNombre:emp.nombre,
+    uid: cierreUid, estado: 'cerrado',
+    negocio:NEGOCIO, empleadoId:emp.id, empleado_uid:emp.uid || null, empleadoNombre:emp.nombre,
     fecha:hoy, totalVentas:total, cantidadVentas:ss.length,
-    salario, pctSalario:salaryPct, desglose:{cash, transfer}, timestamp:Date.now()
+    salario, pctSalario:salaryPct, desglose:{cash, transfer}, timestamp:Date.parse(ts)
   })
   await registrarAudit('Cierre de día', `${emp.nombre} · Ventas: ${money(total)} · Salario: ${money(salario)} CUP (${salaryPct}%)`)
-  await encolar('cierre_dia', { uid:cierreUid, empleado_uid:emp.uid, empleadoId:emp.id, empleadoNombre:emp.nombre, fecha:hoy, totalVentas:total, cantidadVentas:ss.length, salario, pctSalario:salaryPct, desglose:{cash, transfer} })
-  closeModal('cierreDiaModal')
-  toast('Cierre registrado — Salario: ' + money(salario) + ' CUP')
+  await encolar('cierre_dia', { uid:cierreUid, ts, empleado_uid:emp.uid, empleadoId:emp.id, empleadoNombre:emp.nombre, fecha:hoy, totalVentas:total, cantidadVentas:ss.length, salario, pctSalario:salaryPct, desglose:{cash, transfer} })
   renderAll()
+  await openCierreDia()                        // muestra la pantalla "Cierre hecho ✓"
+  sincronizar()
+}
+
+async function solicitarReapertura(cierreUid) {
+  const emp = getEmployee()
+  if (!emp) return
+  const c = await db.cierres.where('uid').equals(cierreUid).first()
+  if (!c) return
+  const motivo = ($('reaperturaMotivo')?.value || '').trim()
+  if (motivo.length < 5) { toast('Explica brevemente qué quieres corregir', false); return }
+  const issue = {
+    uid: crypto.randomUUID(), negocio:NEGOCIO, date:stamp(), product:'No especificado', producto_uid:null,
+    empleado_uid:emp.uid || null, empleadoNombre:emp.nombre, type:'reabrir_cierre', cierre_uid:c.uid,
+    desc:`Reabrir el cierre de ${emp.nombre} del ${c.fecha}. Motivo: ${motivo}`.slice(0, 1900),
+    status:'open', enviada:false, resuelta_enviada:false
+  }
+  issue.id = await db.incidencias.add(issue); issues.unshift(issue)
+  await registrarAudit('Solicitud de reapertura de cierre', `${emp.nombre} · ${c.fecha}`)
+  await encolarIncidencia(issue)
+  toast(navigator.onLine ? 'Solicitud guardada. Enviando al administrador…' : 'Solicitud guardada. Se enviará cuando haya conexión')
+  sincronizar()
+  await mostrarCierre(c, { propio: true })
+}
+
+// El empleado que entra ve el último cierre de OTRO empleado (sin salario) para contrastar datos.
+async function verUltimoCierre(auto = false) {
+  const emp = getEmployee()
+  if (!emp) return
+  const otros = (await db.cierres.where('negocio').equals(NEGOCIO).filter(c => c.estado !== 'reabierto' && !esDe(c, emp)).toArray())
+    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+  const ult = otros[0]
+  if (!ult) { if (!auto) toast('Todavía no hay un cierre de otro empleado', false); return }
+  if (auto) {
+    if (sessionStorage.getItem('mercaito_ult_visto') === ult.uid) return
+    sessionStorage.setItem('mercaito_ult_visto', ult.uid)
+  }
+  await mostrarCierre(ult, { propio: false })
+}
+
+// Admin: reabre el cierre pedido en una incidencia 'reabrir_cierre'.
+async function reabrirCierre(issueId) {
+  const i = issues.find(x => x.id === issueId)
+  if (!i || !i.cierre_uid) return
+  const c = await db.cierres.where('uid').equals(i.cierre_uid).first()
+  const quien = c?.empleadoNombre || i.empleadoNombre || 'el empleado'
+  if (!confirm(`¿Reabrir el cierre de ${quien}${c ? ' del ' + c.fecha : ''}?\n\nPodrá volver a vender y tendrá que cerrar de nuevo. El cierre actual queda como historial.`)) return
+  if (c) { c.estado = 'reabierto'; await db.cierres.put(c) }
+  i.status = 'resolved'; i.resuelta_enviada = false; await db.incidencias.put(i)
+  await registrarAudit('Cierre reabierto', `${quien}${c ? ' · ' + c.fecha : ''}`)
+  await encolarCierreReabrir(i.cierre_uid, i.uid)
+  renderIssues(); renderDashboard(); toast('Cierre reabierto')
+  sincronizar()
+}
+
+async function actualizarBloqueoVentas() {
+  const b = $('saleLockBanner'); if (!b) return
+  const c = role === 'employee' ? await cierreVigenteDe(getEmployee(), dateISO()) : null
+  b.style.display = c ? 'block' : 'none'
+  if (c) b.innerHTML = `<strong>Cierre hecho a las ${hhmm(c.timestamp)}.</strong> Ya no puedes registrar más ventas hoy. <a href="#" onclick="openCierreDia();return false">Ver mi cierre</a>`
+  if ($('checkoutBtn')) $('checkoutBtn').disabled = !!c
 }
 
 function openClose() { openCierreDia() }
@@ -1263,7 +1403,7 @@ function renderAll() {
     if (currentPage==='audit')      renderAudit()
     if (currentPage==='empleados')  renderEmpleados()
   } else {
-    if (currentPage==='sale')      { renderSaleCats(); renderSaleProducts(); renderTicket() }
+    if (currentPage==='sale')      { renderSaleCats(); renderSaleProducts(); renderTicket(); actualizarBloqueoVentas() }
     if (currentPage==='history')     renderEmployeeHistory()
     if (currentPage==='salarios')    renderMisSalarios()
     if (currentPage==='issues')      renderMyIssues()
@@ -1285,7 +1425,7 @@ Object.assign(window, {
   renderInventory, renderReports, renderIssues,
   openClose, calcDifference, exportClose, exportReport,
   openEmpleadoModal, saveEmpleado, toggleEmpleado, deleteEmpleado, renderEmpleados,
-  openCierreDia, confirmarCierreDia, renderMisSalarios,
+  openCierreDia, confirmarCierreDia, verUltimoCierre, solicitarReapertura, reabrirCierre, renderMisSalarios,
   saveSalaryPct, renderConfigSalarios,
   guardarConfigInicial,
 })
