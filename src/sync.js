@@ -7,6 +7,7 @@ const URL_BASE_DEFECTO = 'https://development.kronoxlabs.xyz/webhook'
 const TIMEOUT_MS       = 20000
 const TAM_LOTE         = 50
 const MAX_INTENTOS     = 25      // respuestas de error del servidor antes de dar la operación por fallida
+export const APP_VERSION = '2026.12.15-b1'   // viaja en cada operación y queda en sync_ops.app_version
 
 // Operaciones que cambian stock: mientras haya alguna pendiente (o fallida) en este dispositivo,
 // la bajada NO pisa el stock local (el servidor aún no la ha contado).
@@ -16,13 +17,11 @@ const STOCK_OPS = new Set(['venta', 'venta_corregir', 'factura', 'ajuste_stock']
 const PENDIENTE = 0, ENVIADO = 1, FALLIDO = 2
 
 // Un solo endpoint por lotes (sync-push) para todo esto:
-const TIPOS_LOTE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura', 'cierre_dia', 'config'])
+const TIPOS_LOTE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura', 'cierre_dia', 'config', 'incidencia', 'incidencia_resolver'])
 // Operaciones cuyo uid protege la fila local mientras estén pendientes (la bajada no la pisa)
-const PROTEGE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura', 'cierre_dia'])
+const PROTEGE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura', 'cierre_dia', 'incidencia', 'incidencia_resolver'])
 // flujos anteriores: todavía no migrados a sync-push
-const RUTAS_LEGACY = {
-  incidencia: { path: 'sync-incidencias', campo: 'incidencia' }
-}
+const RUTAS_LEGACY = {}      // las incidencias ya viajan por sync-push
 const tieneRuta = tipo => TIPOS_LOTE.has(tipo) || !!RUTAS_LEGACY[tipo]
 
 // Texto que viene de otros dispositivos: se limpia para que no pueda inyectar HTML/JS.
@@ -61,7 +60,8 @@ function parseDato(item) {
 
 // ── Cola ────────────────────────────────────────────────────────────────
 const payloadProducto = p => ({
-  uid: p.uid, n: p.n, cat: p.cat, price: p.price, cost: p.cost, stock: p.stock, expiry: p.expiry || ''
+  uid: p.uid, n: p.n, cat: p.cat, price: p.price, cost: p.cost, stock: p.stock, expiry: p.expiry || '',
+  base_ver: p.cat_ver ?? null     // versión del producto que este dispositivo veía al editar (null = creación o dato sin versión)
 })
 const payloadEmpleado = e => ({
   uid: e.uid, nombre: e.nombre, telefono: e.telefono || '', fechaInicio: e.fechaInicio || '',
@@ -129,6 +129,14 @@ export async function encolar(tipo, dato, accion) {
 // stockAnterior: pásalo al EDITAR; si el stock cambió se envía como ajuste (delta), no como valor absoluto.
 export async function encolarProducto(p, accion = 'guardar', stockAnterior = null) {
   await encolar('producto', accion === 'eliminar' ? { uid: p.uid } : payloadProducto(p), accion)
+  if (accion === 'guardar' && p.id != null) {
+    // Versión local: así dos ediciones seguidas sin internet no chocan entre sí. La bajada la corrige con la del servidor.
+    //   creación → 0 (el servidor la crea en 0) · edición con versión conocida → +1 · edición sin versión → se deja sin versión
+    let nueva
+    if (stockAnterior === null) nueva = 0
+    else if (p.cat_ver != null) nueva = Number(p.cat_ver) + 1
+    if (nueva !== undefined) { p.cat_ver = nueva; await db.productos.update(p.id, { cat_ver: nueva }) }
+  }
   if (accion === 'guardar' && stockAnterior !== null && Number(p.stock) !== Number(stockAnterior)) {
     await encolar('ajuste_stock', {
       producto_uid: p.uid,
@@ -152,6 +160,29 @@ export async function encolarVentaCorregida(sale, motivo) {
 // accion: 'guardar' | 'eliminar' (al eliminar, el servidor descuenta el stock de las líneas).
 export async function encolarFactura(purchase, accion = 'guardar') {
   await encolar('factura', payloadFactura(purchase), accion)
+}
+
+// Incidencias: crear y resolver viajan por sync-push (idempotentes por uid).
+export async function encolarIncidencia(i) {
+  await encolar('incidencia', {
+    uid: i.uid, type: i.type, desc: i.desc,
+    product: i.product && i.product !== 'No especificado' ? i.product : null,
+    producto_uid: i.producto_uid || null, empleado_uid: i.empleado_uid || null
+  }, 'guardar')
+}
+export async function encolarIncidenciaResuelta(i) {
+  await encolar('incidencia_resolver', { uid: i.uid }, 'guardar')
+}
+
+// Incidencias guardadas en este dispositivo que nunca llegaron al servidor (p. ej. las de versiones anteriores).
+async function encolarIncidenciasSinEnviar(negocio) {
+  const cola = await db.cola_sync.where('negocio').equals(negocio).toArray()
+  const hay = (tipo, uid) => cola.some(c => c.tipo === tipo && c.enviado !== FALLIDO && parseDato(c)?.uid === uid)
+  for (const i of await db.incidencias.where('negocio').equals(negocio).toArray()) {
+    if (!i.uid || !i.desc) continue
+    if (!i.enviada && !hay('incidencia', i.uid)) await encolarIncidencia(i)
+    if (i.status === 'resolved' && !i.resuelta_enviada && !hay('incidencia_resolver', i.uid)) await encolarIncidenciaResuelta(i)
+  }
 }
 
 // Configuración compartida del negocio (hoy solo el porcentaje de salario).
@@ -183,8 +214,12 @@ export async function iniciarDispositivo() {
   if (!id) return null
   fijarNegocio(id)
   fijarPinAdmin(await getConfig('pin_admin'))
+  const yaMigrado = !!(await getConfig('migracion_sync_v1'))      // ¿este dispositivo ya subió su catálogo con una versión anterior?
   await migrarLocal(id)
   await migrarV2(id)
+  // Dispositivos ya activos: su catálogo ya está en el servidor; no se vuelve a sembrar ni a reconciliar.
+  if (yaMigrado && !(await getConfig('siembra_catalogo'))) await setConfig('siembra_catalogo', 'previa')
+  await encolarIncidenciasSinEnviar(id)
   return id
 }
 
@@ -192,7 +227,7 @@ export async function iniciarDispositivo() {
 //  - datos locales guardados con negocio:'mercaito' pasan a llevar el UUID real
 //  - cada fila sincronizable recibe un uid
 //  - la cola vieja se limpia (items corruptos, booleanos → números)
-//  - todos los productos y empleados locales se vuelven a encolar (subida completa e idempotente)
+//  - el catálogo local NO se sube aquí: lo decide resolverSiembra() con el servidor delante
 async function migrarLocal(negocio) {
   if (await getConfig('migracion_sync_v1')) return
 
@@ -231,14 +266,8 @@ async function migrarLocal(negocio) {
       })
     }
 
-    for (const p of await db.productos.where('negocio').equals(negocio).toArray()) {
-      await db.cola_sync.add(nuevoItem(negocio, 'producto', payloadProducto(p)))
-    }
-    for (const e of await db.empleados.where('negocio').equals(negocio).toArray()) {
-      const h = hashes.get(e.id) || e
-      if (!h.pin_hash) continue                     // sin PIN no se puede crear en el servidor
-      await db.cola_sync.add(nuevoItem(negocio, 'empleado', payloadEmpleado({ ...e, ...h })))
-    }
+    // El catálogo local YA NO se sube aquí: resolverSiembra() decide, con el servidor delante, si este
+    // dispositivo siembra un negocio vacío o se alinea con el catálogo que ya existe.
   })
 
   await setConfig('migracion_sync_v1', new Date().toISOString())
@@ -285,6 +314,11 @@ const oyentes = []
 // main.js registra aquí lo que debe hacer cuando llegan datos nuevos del servidor
 export function alCambiarDatos(fn) { oyentes.push(fn) }
 
+// main.js avisa al usuario cuando el servidor no aplicó un cambio porque otro dispositivo ya lo había modificado
+const oyentesConflicto = []
+export function alConflicto(fn) { oyentesConflicto.push(fn) }
+let bajadaCompleta = false
+
 export async function sincronizar() {
   if (corriendo) return
   const negocio_id = await getNegocioId()
@@ -292,8 +326,17 @@ export async function sincronizar() {
 
   corriendo = true
   try {
+    let cambios = 0
+    // PRIMERO BAJAR: un dispositivo no sube nada hasta haber decidido, con el servidor delante, qué hacer con su catálogo local.
+    let estado = await getConfig('siembra_catalogo')
+    if (!estado) estado = await resolverSiembra(negocio_id)
+    if (estado === 'remap') {
+      cambios += await bajarCambios(negocio_id)
+      if (bajadaCompleta) { cambios += await remapearTrasBajada(negocio_id) }
+      else { await refrescarIndicador(true); return }        // la bajada inicial aún no termina: se sigue en el próximo ciclo
+    }
     await subirPendientes(negocio_id)
-    const cambios = await bajarCambios(negocio_id)
+    cambios += await bajarCambios(negocio_id)
     await refrescarIndicador(true)
     if (cambios > 0) {
       for (const fn of oyentes) { try { await fn() } catch (e) { console.warn(e) } }
@@ -310,7 +353,8 @@ export const intentarSync = sincronizar   // nombre anterior, por compatibilidad
 async function subirPendientes(negocio_id) {
   const device_id = await getDeviceId()
   const pendientes = (await db.cola_sync.where('[negocio+enviado]').equals([negocio_id, PENDIENTE]).toArray())
-    .sort((a, b) => a.id - b.id)
+    .sort((a, b) => (b.semilla ? 1 : 0) - (a.semilla ? 1 : 0) || a.id - b.id)   // la siembra del catálogo va antes que lo demás
+  let conflictos = 0
 
   // 1) productos / empleados / ajustes: por lotes, idempotente por op_id
   const delLote = pendientes.filter(i => TIPOS_LOTE.has(i.tipo))
@@ -324,7 +368,7 @@ async function subirPendientes(negocio_id) {
         const e = await db.empleados.get(dato.empleadoId)
         if (e?.uid) dato.empleado_uid = e.uid
       }
-      lote.push({ it, op: { op_id: it.op_id, tipo: it.tipo, accion: it.accion || 'guardar', dato } })
+      lote.push({ it, op: { op_id: it.op_id, tipo: it.tipo, accion: it.accion || 'guardar', dato, app_ver: APP_VERSION } })
     }
     if (!lote.length) continue
 
@@ -338,12 +382,17 @@ async function subirPendientes(negocio_id) {
     const porId = new Map((r.json.resultados || []).map(x => [x.op_id, x]))
     for (const { it } of lote) {
       const x = porId.get(it.op_id)
-      if (x?.ok) await db.cola_sync.update(it.id, { enviado: ENVIADO, error: null })
-      else await registrarFallo(it, x?.error || 'sin respuesta del servidor', !!x?.permanente)
+      if (x?.ok) {
+        await db.cola_sync.update(it.id, { enviado: ENVIADO, error: null })
+        await marcarEnviada(it)
+        if (x.conflicto) conflictos++
+      } else await registrarFallo(it, x?.error || 'sin respuesta del servidor', !!x?.permanente)
     }
   }
 
-  // 2) flujos anteriores (ventas, facturas, incidencias): uno a uno
+  if (conflictos) for (const fn of oyentesConflicto) { try { fn(conflictos) } catch (e) { console.warn(e) } }
+
+  // 2) flujos anteriores: uno a uno
   for (const it of pendientes.filter(i => RUTAS_LEGACY[i.tipo])) {
     const { path, campo } = RUTAS_LEGACY[it.tipo]
     const dato = parseDato(it)
@@ -352,6 +401,139 @@ async function subirPendientes(negocio_id) {
     if (r.ok && r.json?.ok !== false) await db.cola_sync.update(it.id, { enviado: ENVIADO, error: null })
     else await registrarFallo(it, r.json?.error || `HTTP ${r.status}`, false)
   }
+}
+
+// Marca la fila local cuando el servidor confirma: así la app puede decir con honestidad "sin enviar".
+async function marcarEnviada(it) {
+  if (it.tipo !== 'incidencia' && it.tipo !== 'incidencia_resolver') return
+  const uid = parseDato(it)?.uid
+  if (!uid) return
+  await db.incidencias.where('uid').equals(uid).modify(it.tipo === 'incidencia' ? { enviada: true } : { resuelta_enviada: true })
+}
+
+// ── Catálogo al unirse a un negocio ─────────────────────────────────────
+// Se decide UNA vez por dispositivo, con el servidor delante:
+//   · negocio vacío   → este dispositivo siembra su catálogo ('sembrada')
+//   · negocio con datos → NO sube su catálogo local; baja el del servidor y reajusta lo pendiente ('remap' → 'omitida')
+// Las ventas y compras pendientes de este dispositivo SÍ se suben siempre (son trabajo real).
+async function resolverSiembra(negocio_id) {
+  const r = await llamar('sync-pull', { negocio_id, since: 0, limit: 1 })
+  if (!r.ok || r.json?.ok !== true) {
+    const msg = r.json?.error || `HTTP ${r.status}`
+    throw new Error(msg === 'licencia_inactiva' ? 'Licencia inactiva o vencida' : `No se pudo consultar el negocio: ${msg}`)
+  }
+  if (!(Number(r.json.max_seq) > 0)) {                       // el negocio no tiene nada: primer dispositivo
+    await sembrarCatalogo(negocio_id)
+    await setConfig('siembra_catalogo', 'sembrada')
+    return 'sembrada'
+  }
+  // el negocio ya tiene datos: se guarda qué había en este dispositivo para reconciliarlo tras la bajada
+  const prods = await db.productos.where('negocio').equals(negocio_id).toArray()
+  const emps  = await db.empleados.where('negocio').equals(negocio_id).toArray()
+  await setConfig('catalogo_previo', JSON.stringify({
+    productos: prods.map(p => ({ id: p.id, uid: p.uid, n: p.n })),
+    empleados: emps.map(e => ({ id: e.id, uid: e.uid, nombre: e.nombre }))
+  }))
+  await setConfig('siembra_catalogo', 'remap')
+  return 'remap'
+}
+
+async function sembrarCatalogo(negocio) {
+  for (const p of await db.productos.where('negocio').equals(negocio).toArray()) {
+    await db.cola_sync.add({ ...nuevoItem(negocio, 'producto', payloadProducto(p)), semilla: true })
+  }
+  for (const e of await db.empleados.where('negocio').equals(negocio).toArray()) {
+    if (!e.pin_hash) continue                                 // sin PIN no se puede crear en el servidor
+    await db.cola_sync.add({ ...nuevoItem(negocio, 'empleado', payloadEmpleado(e)), semilla: true })
+  }
+}
+
+const normNombre = s => String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+
+// Cambia producto_uid / empleado_uid dentro de cualquier estructura
+function remapUids(x, mapa) {
+  if (Array.isArray(x)) { x.forEach(v => remapUids(v, mapa)); return }
+  if (!x || typeof x !== 'object') return
+  for (const k of Object.keys(x)) {
+    if ((k === 'producto_uid' || k === 'empleado_uid') && mapa.has(x[k])) x[k] = mapa.get(x[k])
+    else remapUids(x[k], mapa)
+  }
+}
+
+// Tras la primera bajada completa: lo del dispositivo se empareja con lo del servidor por NOMBRE.
+// Lo pendiente (ventas, compras, cierres…) se reapunta a los uids del servidor; lo que no existe en el negocio
+// no se sube: se descarta y queda anotado en la configuración (catalogo_descartado).
+async function remapearTrasBajada(negocio) {
+  const previo = JSON.parse(await getConfig('catalogo_previo') || '{"productos":[],"empleados":[]}')
+  const viejosP = new Set(previo.productos.map(p => p.id)), viejosE = new Set(previo.empleados.map(e => e.id))
+  const nuevosP = (await db.productos.where('negocio').equals(negocio).toArray()).filter(p => !viejosP.has(p.id))
+  const nuevosE = (await db.empleados.where('negocio').equals(negocio).toArray()).filter(e => !viejosE.has(e.id))
+  const porNombreP = new Map(nuevosP.map(p => [normNombre(p.n), p]))
+  const porNombreE = new Map(nuevosE.map(e => [normNombre(e.nombre), e]))
+
+  const mapaUid = new Map(), mapaIdP = new Map(), mapaIdE = new Map(), sinPar = new Set(), descartados = []
+  const uidViejoE = new Map(previo.empleados.map(e => [e.id, e.uid]))
+  for (const v of previo.productos) {
+    const nv = porNombreP.get(normNombre(v.n))
+    if (nv) { mapaUid.set(v.uid, nv.uid); mapaIdP.set(v.id, nv.id) } else { sinPar.add(v.uid); descartados.push(v.n) }
+  }
+  for (const v of previo.empleados) {
+    const nv = porNombreE.get(normNombre(v.nombre))
+    if (nv) { mapaUid.set(v.uid, nv.uid); mapaIdE.set(v.id, nv.id) } else { sinPar.add(v.uid); descartados.push('(empleado) ' + v.nombre) }
+  }
+
+  await db.transaction('rw', [db.productos, db.empleados, db.ventas, db.facturas, db.cierres, db.cola_sync, db.config], async () => {
+    // operaciones pendientes
+    for (const it of await db.cola_sync.where('negocio').equals(negocio).toArray()) {
+      if (it.enviado === ENVIADO) continue
+      const d = parseDato(it); if (!d) continue
+      if (it.tipo === 'ajuste_stock' && sinPar.has(d.producto_uid)) {
+        await db.cola_sync.update(it.id, { enviado: FALLIDO, error: 'el producto de este dispositivo no existe en el negocio' }); continue
+      }
+      remapUids(d, mapaUid)
+      // El servidor nunca recibió el stock de este dispositivo: sus ventas y compras pendientes SÍ deben contar.
+      if (it.tipo === 'venta' || it.tipo === 'factura') delete d.sin_stock
+      await db.cola_sync.update(it.id, { dato: JSON.stringify(d) })
+    }
+    // copias locales (para que lo que se ve en pantalla apunte a las filas nuevas)
+    for (const v of await db.ventas.where('negocio').equals(negocio).toArray()) {
+      let c = false
+      if (v.empleado_uid && mapaUid.has(v.empleado_uid)) { v.empleado_uid = mapaUid.get(v.empleado_uid); c = true }
+      if (v.empleadoId != null && mapaIdE.has(v.empleadoId)) {
+        v.empleado_uid = mapaUid.get(uidViejoE.get(v.empleadoId)) || v.empleado_uid
+        v.empleadoId = mapaIdE.get(v.empleadoId); c = true
+      }
+      for (const i of v.items || []) {
+        if (i.producto_uid && mapaUid.has(i.producto_uid)) { i.producto_uid = mapaUid.get(i.producto_uid); c = true }
+        if (i.id != null && mapaIdP.has(i.id)) { i.id = mapaIdP.get(i.id); c = true }
+      }
+      if (c) await db.ventas.put(v)
+    }
+    for (const f of await db.facturas.where('negocio').equals(negocio).toArray()) {
+      let c = false
+      for (const l of f.lines || []) {
+        if (l.producto_uid && mapaUid.has(l.producto_uid)) { l.producto_uid = mapaUid.get(l.producto_uid); c = true }
+        if (l.id != null && mapaIdP.has(l.id)) { l.id = mapaIdP.get(l.id); c = true }
+      }
+      if (c) await db.facturas.put(f)
+    }
+    for (const ci of await db.cierres.where('negocio').equals(negocio).toArray()) {
+      let c = false
+      if (ci.empleado_uid && mapaUid.has(ci.empleado_uid)) { ci.empleado_uid = mapaUid.get(ci.empleado_uid); c = true }
+      if (ci.empleadoId != null && mapaIdE.has(ci.empleadoId)) {
+        ci.empleado_uid = mapaUid.get(uidViejoE.get(ci.empleadoId)) || ci.empleado_uid
+        ci.empleadoId = mapaIdE.get(ci.empleadoId); c = true
+      }
+      if (c) await db.cierres.put(ci)
+    }
+    // el catálogo viejo del dispositivo se retira: manda el del servidor
+    await db.productos.bulkDelete([...viejosP])
+    await db.empleados.bulkDelete([...viejosE])
+    await setConfig('catalogo_descartado', JSON.stringify(descartados))
+    await setConfig('catalogo_previo', '')
+    await setConfig('siembra_catalogo', 'omitida')
+  })
+  return 1 + descartados.length      // >0: la interfaz se refresca
 }
 
 // uids de filas con cambios locales aún sin subir (la bajada no las pisa) y si hay
@@ -375,6 +557,7 @@ async function pendientesLocales(negocio_id) {
 export async function bajarCambios(negocio_id) {
   let cursor = Number(await getConfig('sync_cursor')) || 0
   let cambios = 0
+  bajadaCompleta = false
   for (let pagina = 0; pagina < 50; pagina++) {
     const r = await llamar('sync-pull', { negocio_id, since: cursor, limit: 500 })
     if (!r.ok || r.json?.ok !== true) {
@@ -386,6 +569,7 @@ export async function bajarCambios(negocio_id) {
     cambios += await aplicarPagina(negocio_id, j, uids, stockPendiente)
     cursor = Number(j.max_seq) || cursor
     await setConfig('sync_cursor', cursor)
+    bajadaCompleta = !j.has_more
     if (!j.has_more) break
   }
   return cambios
@@ -397,7 +581,7 @@ const fechaHora = iso => new Date(iso).toLocaleString('es')                     
 
 async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
   let n = 0
-  await db.transaction('rw', [db.productos, db.empleados, db.ventas, db.facturas, db.cierres, db.config], async () => {
+  await db.transaction('rw', [db.productos, db.empleados, db.ventas, db.facturas, db.cierres, db.incidencias, db.config], async () => {
     for (const r of j.productos || []) {
       if (protegidos.has(r.uid)) continue
       const local = await db.productos.where('uid').equals(r.uid).first()
@@ -410,7 +594,8 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
         n: limpiar(r.nombre), cat: limpiarAttr(r.categoria) || 'Alimentos',   // solo la categoría va dentro de un onclick="...'${c}'..."
         price: Number(r.precio_venta), cost: Number(r.costo_unitario || 0),
         stock: (local && stockPendiente) ? local.stock : Number(r.stock || 0),
-        expiry: r.fecha_caducidad || ''
+        expiry: r.fecha_caducidad || '',
+        cat_ver: Number(r.cat_ver ?? 0)
       }
       if (local) await db.productos.update(local.id, nuevo)
       else await db.productos.add(nuevo)
@@ -527,6 +712,26 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
         await db.cierres.update(local.id, cierre)
       } else {
         await db.cierres.add(cierre)
+      }
+      n++
+    }
+
+    // ── incidencias (texto de otros dispositivos: siempre limpio)
+    for (const r of j.incidencias || []) {
+      if (protegidos.has(r.uid)) continue
+      const fila = {
+        negocio: negocio_id, uid: r.uid,
+        date: r.created_at ? fechaHora(r.created_at) : '',
+        product: limpiar(r.producto) || 'No especificado', type: limpiar(r.tipo), desc: limpiar(r.descripcion),
+        status: r.estado === 'resuelta' ? 'resolved' : 'open',
+        empleadoNombre: limpiar(r.empleado_nombre), enviada: true, resuelta_enviada: true
+      }
+      const local = await db.incidencias.where('uid').equals(r.uid).first()
+      if (local) {
+        if (local.status === fila.status && local.desc === fila.desc && local.enviada && local.resuelta_enviada) continue
+        await db.incidencias.update(local.id, { ...fila, date: local.date || fila.date })
+      } else {
+        await db.incidencias.add(fila)
       }
       n++
     }
