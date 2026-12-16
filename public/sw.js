@@ -1,5 +1,5 @@
 // Subir el número de versión en cada despliegue que cambie archivos de /public
-const CACHE = 'mercaito-pwa-v3';
+const CACHE = 'mercaito-pwa-v4';
 const CORE  = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
