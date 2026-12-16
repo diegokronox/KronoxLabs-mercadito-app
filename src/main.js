@@ -2,7 +2,7 @@ import './style.css'
 import { db } from './db.js'
 import { NEGOCIO, PIN_ADMIN, loginEmployee, getEmployee, logout } from './auth.js'
 import { getConfig, setConfig } from './db.js'
-import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, encolarConfig, sincronizar, iniciarDispositivo, alCambiarDatos, reintentarFallidos, actualizarIndicador } from './sync.js'
+import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, encolarConfig, encolarIncidencia, encolarIncidenciaResuelta, sincronizar, iniciarDispositivo, alCambiarDatos, alConflicto, reintentarFallidos, actualizarIndicador } from './sync.js'
 import { hashPin, nuevoSalt } from './pin.js'
 
 const CATS = ['Alimentos','Bebidas','Lácteos','Cárnicos','Aseo','Limpieza','Dulcería','Café','Bazar']
@@ -369,7 +369,7 @@ async function saveProduct() {
     toast('Revisa los campos obligatorios', false); return
   }
   const prev = id ? products.find(x => x.id === id) : null
-  const p = {negocio:NEGOCIO, uid: prev?.uid || crypto.randomUUID(), n, cat:$('prodCat').value, price, cost, stock, expiry:$('prodExpiry').value}
+  const p = {negocio:NEGOCIO, uid: prev?.uid || crypto.randomUUID(), n, cat:$('prodCat').value, price, cost, stock, expiry:$('prodExpiry').value, cat_ver: prev?.cat_ver}
   if (id) {
     p.id = id; await db.productos.put(p)
     products = products.map(x => x.id === id ? p : x)
@@ -610,11 +610,21 @@ async function submitIssue() {
   const p    = products.find(x => x.id === id)
   const desc = $('issueDesc').value.trim()
   if (!desc) { toast('Describe el problema', false); return }
-  const issue = {uid: crypto.randomUUID(), negocio:NEGOCIO, date:stamp(), product:p?.n || 'No especificado', type:$('issueType').value, desc, status:'open'}
+  const issue = {uid: crypto.randomUUID(), negocio:NEGOCIO, date:stamp(), product:p?.n || 'No especificado', producto_uid:p?.uid || null,
+    empleado_uid:getEmployee()?.uid || null, type:$('issueType').value, desc, status:'open', enviada:false, resuelta_enviada:false}
   const issueId = await db.incidencias.add(issue); issue.id = issueId; issues.unshift(issue)
   $('issueDesc').value = ''
   await registrarAudit('Incidencia reportada', p?.n || 'Sin producto')
-  renderIssues(); renderMyIssues(); toast('Incidencia enviada a administración')
+  await encolarIncidencia(issue)
+  renderIssues(); renderMyIssues()
+  toast(navigator.onLine ? 'Incidencia guardada. Enviando a administración…' : 'Incidencia guardada. Se enviará cuando haya conexión')
+  sincronizar()
+}
+
+// Estado honesto: "Sin enviar" hasta que el servidor confirma.
+function badgeIncidencia(i) {
+  if (i.status === 'resolved') return i.resuelta_enviada === false ? '<span class="badge ok">Resuelta</span> <small>(cambio sin enviar)</small>' : '<span class="badge ok">Resuelta</span>'
+  return i.enviada === false ? '<span class="badge warn">Sin enviar</span>' : '<span class="badge warn">Pendiente</span>'
 }
 
 function renderMyIssues() {
@@ -622,7 +632,7 @@ function renderMyIssues() {
     ? issues.slice(0,8).map(i => `
       <div class="report-row">
         <div><b style="font-size:13px">${i.product}</b><br><small style="color:var(--muted)">${i.type} · ${i.date}</small><br><span style="font-size:12px">${i.desc}</span></div>
-        ${i.status==='open'?'<span class="badge warn">Pendiente</span>':'<span class="badge ok">Resuelta</span>'}
+        ${badgeIncidencia(i)}
       </div>`).join('')
     : '<div class="empty">Sin incidencias enviadas.</div>'
 }
@@ -635,7 +645,7 @@ function renderIssues() {
     <tr>
       <td class="td-muted" style="font-size:12px">${i.date}</td>
       <td class="td-strong">${i.product}</td><td>${i.type}</td><td>${i.desc}</td>
-      <td>${i.status==='open'?'<span class="badge warn">Pendiente</span>':'<span class="badge ok">Resuelta</span>'}</td>
+      <td>${badgeIncidencia(i)}</td>
       <td>${i.status==='open'?`<button class="ico-btn" onclick="resolveIssue(${i.id})">Resolver</button>`:'—'}</td>
     </tr>`).join('') || '<tr><td colspan="6" class="empty">Sin incidencias.</td></tr>'
 }
@@ -643,9 +653,11 @@ function renderIssues() {
 async function resolveIssue(id) {
   const i = issues.find(x => x.id === id)
   if (!i) return
-  i.status = 'resolved'; await db.incidencias.put(i)
+  i.status = 'resolved'; i.resuelta_enviada = false; await db.incidencias.put(i)
   await registrarAudit('Incidencia resuelta', i.product || '')
+  await encolarIncidenciaResuelta(i)
   renderIssues(); renderDashboard(); toast('Incidencia resuelta')
+  sincronizar()
 }
 
 // ── COMPRAS ────────────────────────────────────────────────────────────
@@ -1302,6 +1314,7 @@ Object.assign(window, {
 
   renderAll()
   actualizarIndicador(navigator.onLine)
+  alConflicto(n => toast(n + ' cambio(s) no se aplicaron: otro dispositivo ya había modificado ese producto. Se restauró la versión actual.', false))
   alCambiarDatos(async () => { await cargarDatos(); await loadConfig(); renderConfigSalarios(); fillSelects(); renderAll() })
   $('syncTxt')?.addEventListener('click', async () => { await reintentarFallidos(); sincronizar() })
   setTimeout(() => sincronizar(), 1500)
