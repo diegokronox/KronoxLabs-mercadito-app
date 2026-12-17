@@ -606,6 +606,7 @@
         <div class="page-head">
           <div><h1>Nueva venta</h1><p>Toca los productos para añadirlos al ticket.</p></div>
         </div>
+        <div id="saleLockBanner" class="lock-banner" style="display:none"></div>
         <div class="sale-layout">
           <div>
             <div class="toolbar">
@@ -648,7 +649,7 @@
                 <span class="total-label">Total a cobrar</span>
                 <span class="total-val" id="ticketTotal">CUP 0.00</span>
               </div>
-              <button class="btn primary full" onclick="checkout()">
+              <button class="btn primary full" id="checkoutBtn" onclick="checkout()">
                 <svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
                 Confirmar cobro
               </button>
