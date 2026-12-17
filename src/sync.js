@@ -7,7 +7,7 @@ const URL_BASE_DEFECTO = 'https://development.kronoxlabs.xyz/webhook'
 const TIMEOUT_MS       = 20000
 const TAM_LOTE         = 50
 const MAX_INTENTOS     = 25      // respuestas de error del servidor antes de dar la operación por fallida
-export const APP_VERSION = '2026.12.15-b1'   // viaja en cada operación y queda en sync_ops.app_version
+export const APP_VERSION = '2026.12.16-b2'   // viaja en cada operación y queda en sync_ops.app_version
 
 // Operaciones que cambian stock: mientras haya alguna pendiente (o fallida) en este dispositivo,
 // la bajada NO pisa el stock local (el servidor aún no la ha contado).
@@ -17,9 +17,9 @@ const STOCK_OPS = new Set(['venta', 'venta_corregir', 'factura', 'ajuste_stock']
 const PENDIENTE = 0, ENVIADO = 1, FALLIDO = 2
 
 // Un solo endpoint por lotes (sync-push) para todo esto:
-const TIPOS_LOTE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura', 'cierre_dia', 'config', 'incidencia', 'incidencia_resolver'])
+const TIPOS_LOTE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura', 'cierre_dia', 'config', 'incidencia', 'incidencia_resolver', 'cierre_reabrir'])
 // Operaciones cuyo uid protege la fila local mientras estén pendientes (la bajada no la pisa)
-const PROTEGE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura', 'cierre_dia', 'incidencia', 'incidencia_resolver'])
+const PROTEGE = new Set(['producto', 'empleado', 'ajuste_stock', 'venta', 'venta_corregir', 'factura', 'cierre_dia', 'incidencia', 'incidencia_resolver', 'cierre_reabrir'])
 // flujos anteriores: todavía no migrados a sync-push
 const RUTAS_LEGACY = {}      // las incidencias ya viajan por sync-push
 const tieneRuta = tipo => TIPOS_LOTE.has(tipo) || !!RUTAS_LEGACY[tipo]
@@ -167,11 +167,18 @@ export async function encolarIncidencia(i) {
   await encolar('incidencia', {
     uid: i.uid, type: i.type, desc: i.desc,
     product: i.product && i.product !== 'No especificado' ? i.product : null,
-    producto_uid: i.producto_uid || null, empleado_uid: i.empleado_uid || null
+    producto_uid: i.producto_uid || null, empleado_uid: i.empleado_uid || null,
+    cierre_uid: i.cierre_uid || null      // solo en las solicitudes de reabrir_cierre
   }, 'guardar')
 }
 export async function encolarIncidenciaResuelta(i) {
   await encolar('incidencia_resolver', { uid: i.uid }, 'guardar')
+}
+
+// El admin reabre el cierre de un empleado (y el servidor resuelve la incidencia que lo pidió).
+// El cierre no se borra: queda como historial y el empleado puede volver a vender y a cerrar.
+export async function encolarCierreReabrir(cierreUid, incidenciaUid) {
+  await encolar('cierre_reabrir', { uid: cierreUid, incidencia_uid: incidenciaUid || null }, 'guardar')
 }
 
 // Incidencias guardadas en este dispositivo que nunca llegaron al servidor (p. ej. las de versiones anteriores).
@@ -405,10 +412,14 @@ async function subirPendientes(negocio_id) {
 
 // Marca la fila local cuando el servidor confirma: así la app puede decir con honestidad "sin enviar".
 async function marcarEnviada(it) {
+  const d = parseDato(it)
+  if (it.tipo === 'cierre_reabrir') {
+    if (d?.incidencia_uid) await db.incidencias.where('uid').equals(d.incidencia_uid).modify({ resuelta_enviada: true })
+    return
+  }
   if (it.tipo !== 'incidencia' && it.tipo !== 'incidencia_resolver') return
-  const uid = parseDato(it)?.uid
-  if (!uid) return
-  await db.incidencias.where('uid').equals(uid).modify(it.tipo === 'incidencia' ? { enviada: true } : { resuelta_enviada: true })
+  if (!d?.uid) return
+  await db.incidencias.where('uid').equals(d.uid).modify(it.tipo === 'incidencia' ? { enviada: true } : { resuelta_enviada: true })
 }
 
 // ── Catálogo al unirse a un negocio ─────────────────────────────────────
@@ -703,12 +714,14 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
         totalVentas: Number(r.total_ventas), cantidadVentas: Number(r.cantidad_ventas), salario: Number(r.salario),
         pctSalario: Number(r.porcentaje_salario),
         desglose: { cash: Number(r.monto_efectivo), transfer: Number(r.monto_transferencia) },
-        timestamp: Date.parse(r.created_at) || Date.now()
+        estado: r.estado === 'reabierto' ? 'reabierto' : 'cerrado',
+        timestamp: Date.parse(r.cerrado_at || r.created_at) || Date.now()
       }
       const local = await db.cierres.where('uid').equals(r.uid).first()
       if (local) {
         if (local.totalVentas === cierre.totalVentas && local.salario === cierre.salario
-            && local.cantidadVentas === cierre.cantidadVentas && local.empleadoId === cierre.empleadoId) continue
+            && local.cantidadVentas === cierre.cantidadVentas && local.empleadoId === cierre.empleadoId
+            && (local.estado || 'cerrado') === cierre.estado) continue
         await db.cierres.update(local.id, cierre)
       } else {
         await db.cierres.add(cierre)
@@ -724,7 +737,7 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
         date: r.created_at ? fechaHora(r.created_at) : '',
         product: limpiar(r.producto) || 'No especificado', type: limpiar(r.tipo), desc: limpiar(r.descripcion),
         status: r.estado === 'resuelta' ? 'resolved' : 'open',
-        empleadoNombre: limpiar(r.empleado_nombre), enviada: true, resuelta_enviada: true
+        empleadoNombre: limpiar(r.empleado_nombre), cierre_uid: r.cierre_uid || null, enviada: true, resuelta_enviada: true
       }
       const local = await db.incidencias.where('uid').equals(r.uid).first()
       if (local) {
