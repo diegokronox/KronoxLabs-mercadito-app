@@ -293,3 +293,7 @@ select.field{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xml
   .modal{border-radius:16px 16px 0 0;position:fixed;bottom:0;left:0;right:0;width:100%;max-height:95vh}
   .modal-bg{align-items:flex-end;padding:0}
 }
+
+.lock-banner{background:var(--surface2);border:1px solid var(--border,#2A3650);border-left:4px solid #F5A524;border-radius:10px;padding:10px 14px;font-size:13px;line-height:1.45;margin-bottom:12px}
+.lock-banner a{color:var(--green);font-weight:600}
+button:disabled{opacity:.5;cursor:not-allowed}
