@@ -22,18 +22,49 @@
       <label class="field-label">ID del negocio</label>
       <input class="field" id="setup-negocio-id" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
     </div>
-    <div class="field-group" style="width:100%">
+    <input type="hidden" id="setup-modo" value="admin">
+    <div style="display:flex;gap:8px;width:100%">
+      <button type="button" class="btn full primary" id="setup-btn-admin" onclick="setupModo('admin')">Soy administrador</button>
+      <button type="button" class="btn full" id="setup-btn-emp" onclick="setupModo('empleado')">Soy empleado</button>
+    </div>
+    <div class="field-group" style="width:100%" id="setup-admin-box">
       <label class="field-label">PIN de administrador</label>
-      <input class="field" id="setup-pin" type="number" placeholder="4 dígitos">
+      <input class="field" id="setup-pin" type="password" inputmode="numeric" maxlength="4" placeholder="4 dígitos">
+    </div>
+    <div class="field-group" style="width:100%;display:none" id="setup-emp-box">
+      <label class="field-label">Código de unión (8 dígitos)</label>
+      <input class="field" id="setup-codigo" type="text" inputmode="numeric" maxlength="8" placeholder="Te lo da el administrador">
     </div>
     <div class="field-group" style="width:100%">
       <label class="field-label">Nombre del negocio</label>
       <input class="field" id="setup-nombre" type="text" placeholder="Ej: Mi negocio">
     </div>
+    <div class="field-group" style="width:100%">
+      <label class="field-label">Nombre de este dispositivo (opcional)</label>
+      <input class="field" id="setup-disp-nombre" type="text" maxlength="60" placeholder="Ej: Celular de Sofia">
+    </div>
     <div id="setup-error" style="color:var(--red);font-size:13px;text-align:center;min-height:18px"></div>
     <button class="btn primary full" onclick="guardarConfigInicial()">
       Activar Mercaito
     </button>
+  </div>
+</div>
+<!-- DISPOSITIVO NO AUTORIZADO -->
+<div class="pin-screen" id="reunirScreen" style="z-index:300">
+  <div class="pin-box" style="gap:14px">
+    <div class="pin-logo">M</div>
+    <div class="pin-title">Dispositivo no autorizado</div>
+    <div class="pin-sub">Tus datos siguen guardados en este dispositivo. Pide al administrador un código de 8 dígitos, o escribe el PIN si eres el administrador.</div>
+    <div class="field-group" style="width:100%">
+      <label class="field-label">Código de unión (8 dígitos)</label>
+      <input class="field" id="reunir-codigo" type="text" inputmode="numeric" maxlength="8" placeholder="Código del administrador">
+    </div>
+    <div class="field-group" style="width:100%">
+      <label class="field-label">o PIN de administrador</label>
+      <input class="field" id="reunir-pin" type="password" inputmode="numeric" maxlength="4" placeholder="4 dígitos">
+    </div>
+    <div id="reunir-error" style="color:var(--red);font-size:13px;text-align:center;min-height:18px"></div>
+    <button class="btn primary full" onclick="reunirDispositivo()">Unir este dispositivo</button>
   </div>
 </div>
 <!-- PANTALLA DE SELECCIÓN DE ROL -->
@@ -44,7 +75,7 @@
     <div class="pin-sub">¿Cómo deseas entrar?</div>
     <div style="display:flex;flex-direction:column;gap:12px;margin-top:24px;width:100%">
       <button class="btn primary full" onclick="showEmployeeList()">Soy empleado</button>
-      <button class="btn full" style="background:var(--surface2)" onclick="showAdminPin()">Administrador</button>
+      <button class="btn full" id="btnRolAdmin" style="background:var(--surface2)" onclick="showAdminPin()">Administrador</button>
     </div>
   </div>
 </div>
@@ -566,6 +597,23 @@
       </section>
 
       <!-- ADMIN: EMPLEADOS -->
+      <section class="page" id="admin-dispositivos">
+        <div class="page-head">
+          <div><h1>Dispositivos</h1><p>Solo los dispositivos autorizados pueden leer y enviar datos del negocio.</p></div>
+        </div>
+        <div class="card" style="margin-bottom:14px"><div class="card-body" id="dispEstadoCard"></div></div>
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-head"><div><h3>Unir un dispositivo</h3><p>Genera un código de 8 dígitos (vale 10 minutos, un solo uso)</p></div></div>
+          <div class="card-body">
+            <div class="field-group"><label class="field-label">¿Para quién es?</label><select class="field" id="dispDestino"></select></div>
+            <div class="field-group"><label class="field-label">Tu PIN de administrador</label>
+              <input class="field" id="dispPin" type="password" inputmode="numeric" maxlength="4" placeholder="4 dígitos" style="width:150px"></div>
+            <button class="btn primary" onclick="generarCodigoUnion()">Generar código</button>
+            <div id="dispCodigo" style="margin-top:14px"></div>
+          </div>
+        </div>
+        <div class="card"><div class="card-body" id="dispLista"></div></div>
+      </section>
       <section class="page" id="admin-empleados">
         <div class="page-head">
           <div><h1>Empleados</h1><p>Gestión de empleados y accesos.</p></div>
