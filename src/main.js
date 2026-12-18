@@ -1,8 +1,8 @@
 import './style.css'
 import { db } from './db.js'
 import { NEGOCIO, PIN_ADMIN, loginEmployee, getEmployee, logout } from './auth.js'
-import { getConfig, setConfig } from './db.js'
-import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, encolarConfig, encolarIncidencia, encolarIncidenciaResuelta, encolarCierreReabrir, sincronizar, iniciarDispositivo, alCambiarDatos, alConflicto, reintentarFallidos, actualizarIndicador } from './sync.js'
+import { getConfig, setConfig, fijarPinAdmin } from './db.js'
+import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, encolarConfig, encolarIncidencia, encolarIncidenciaResuelta, encolarCierreReabrir, sincronizar, iniciarDispositivo, alCambiarDatos, alConflicto, reintentarFallidos, actualizarIndicador, dispositivosApi, guardarDispositivo, estadoDispositivo, alNoAutorizado } from './sync.js'
 import { hashPin, nuevoSalt } from './pin.js'
 
 const CATS = ['Alimentos','Bebidas','Lácteos','Cárnicos','Aseo','Limpieza','Dulcería','Café','Bazar']
@@ -15,6 +15,7 @@ const ADMIN_NAV = [
   ['reports','Reportes','<svg viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>'],
   ['issues','Incidencias','<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'],
   ['audit','Auditoría','<svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>'],
+  ['dispositivos','Dispositivos','<svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>'],
   ['empleados','Empleados','<svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>'],
 ]
 const EMP_NAV = [
@@ -27,7 +28,7 @@ const EMP_NAV = [
 const TITLES = {
   dashboard:'Resumen general', inventory:'Inventario', purchases:'Compras y facturas',
   reports:'Reportes', issues:'Incidencias', audit:'Auditoría',
-  sale:'Nueva venta', history:'Mis ventas', empleados:'Empleados', salarios:'Mis salarios'
+  sale:'Nueva venta', history:'Mis ventas', empleados:'Empleados', salarios:'Mis salarios', dispositivos:'Dispositivos'
 }
 
 let products=[], sales=[], purchases=[], issues=[], auditLog=[]
@@ -70,42 +71,65 @@ function closeSidebar()  { $('sidebar').classList.remove('open'); $('sidebarOver
 function openModal(id)   { $(id).classList.add('open') }
 function closeModal(id)  { $(id).classList.remove('open') }
 // ── CONFIGURACIÓN INICIAL ──────────────────────────────────────────────
+const ERR_DISP = {
+  pin_incorrecto: r => `PIN incorrecto. Te quedan ${r.intentos_restantes} intento(s).`,
+  pin_bloqueado: r => `Demasiados intentos. Inténtalo de nuevo a las ${hhmm(r.hasta)}.`,
+  pin_no_configurado: () => 'Este negocio aún no tiene PIN de administrador en el servidor. Pide a Kronox que lo configure.',
+  codigo_invalido: () => 'Código inválido o vencido. Pide uno nuevo al administrador.',
+  union_bloqueado: r => `Demasiados intentos. Inténtalo de nuevo a las ${hhmm(r.hasta)}.`,
+  empleado_no_encontrado: () => 'Ese empleado ya no existe o está inactivo.',
+  licencia_inactiva: () => 'Licencia no válida. Contacta a Kronox.',
+  solo_administrador: () => 'Solo un dispositivo de administrador autorizado puede hacer esto.',
+  no_puedes_revocar_este_dispositivo: () => 'No puedes revocar el dispositivo que estás usando.',
+  dispositivo_no_encontrado: () => 'Ese dispositivo ya no está en la lista.',
+  sin_conexion: () => 'Sin conexión. Necesitas internet para esto.'
+}
+const msgDisp = r => (ERR_DISP[r?.error] ? ERR_DISP[r.error](r) : (r?.error || 'Error desconocido'))
+
+function setupModo(m) {
+  $('setup-modo').value = m
+  $('setup-admin-box').style.display = m === 'admin' ? 'block' : 'none'
+  $('setup-emp-box').style.display   = m === 'empleado' ? 'block' : 'none'
+  $('setup-btn-admin').classList.toggle('primary', m === 'admin')
+  $('setup-btn-emp').classList.toggle('primary', m === 'empleado')
+}
+
+// Activación: licencia + (PIN de administrador DEL SERVIDOR  |  código de 8 dígitos de un administrador) → token del dispositivo
 async function guardarConfigInicial() {
   const negocio_id = $('setup-negocio-id').value.trim()
+  const modo       = $('setup-modo').value
   const pin        = String($('setup-pin').value).trim()
+  const codigo     = String($('setup-codigo').value).trim()
   const nombre     = $('setup-nombre').value.trim()
+  const nombreDisp = $('setup-disp-nombre').value.trim()
   const uuidRegex  = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-  if (!negocio_id || !uuidRegex.test(negocio_id)) {
-    $('setup-error').textContent = 'El ID del negocio no es válido'
-    return
-  }
-  if (!/^\d{4}$/.test(pin)) {
-    $('setup-error').textContent = 'El PIN debe ser exactamente 4 dígitos'
-    return
-  }
+  if (!negocio_id || !uuidRegex.test(negocio_id)) { $('setup-error').textContent = 'El ID del negocio no es válido'; return }
+  if (modo === 'admin' && !/^\d{4}$/.test(pin)) { $('setup-error').textContent = 'El PIN debe ser exactamente 4 dígitos'; return }
+  if (modo === 'empleado' && !/^\d{8}$/.test(codigo)) { $('setup-error').textContent = 'El código tiene 8 dígitos'; return }
 
   $('setup-error').textContent = 'Verificando licencia...'
-
   try {
     const res = await fetch('https://development.kronoxlabs.xyz/webhook/verificar-licencia', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Mercaitoapp': 'Mercaitoapp@hsd2026899654123'
-      },
+      headers: { 'Content-Type': 'application/json', 'Mercaitoapp': 'Mercaitoapp@hsd2026899654123' },
       body: JSON.stringify({ negocio_id }),
       signal: AbortSignal.timeout(8000)
     })
     const data = await res.json()
+    if (!data.ok || !data.activo) { $('setup-error').textContent = 'Licencia no válida. Contacta a Kronox.'; return }
 
-    if (!data.ok || !data.activo) {
-      $('setup-error').textContent = 'Licencia no válida. Contacta a Kronox.'
-      return
-    }
+    $('setup-error').textContent = 'Autorizando este dispositivo...'
+    const r = modo === 'admin'
+      ? await dispositivosApi('activar_admin',  { negocio_id, token: null, pin, nombre: nombreDisp })
+      : await dispositivosApi('activar_codigo', { negocio_id, token: null, codigo, nombre: nombreDisp })
+    if (!r.ok) { $('setup-error').textContent = msgDisp(r); return }
 
+    await guardarDispositivo({ token: r.token, rol: r.rol, empleado_uid: r.empleado_uid })
+    // administrador: el PIN local es el del servidor · empleado: no tiene entrada de administrador (PIN local aleatorio)
+    const pinLocal = r.rol === 'admin' ? pin : String(crypto.getRandomValues(new Uint32Array(1))[0]).padStart(10, '0').slice(0, 8)
     await setConfig('negocio_id', negocio_id)
-    await setConfig('pin_admin', pin)
+    await setConfig('pin_admin', pinLocal)
     await setConfig('negocio_nombre', nombre || data.nombre)
     await setConfig('webhook_url', 'https://development.kronoxlabs.xyz/webhook')
     await setConfig('licencia_verificado_at', new Date().toISOString())
@@ -126,10 +150,107 @@ async function guardarConfigInicial() {
     $('setup-error').textContent = 'Sin conexión. Necesitas internet para activar.'
   }
 }
+
+// ── Dispositivo que perdió su autorización (revocado, o negocio que empezó a exigir dispositivos) ──
+async function reunirDispositivo() {
+  const codigo = String($('reunir-codigo').value).trim(), pin = String($('reunir-pin').value).trim()
+  if (!codigo && !pin) { $('reunir-error').textContent = 'Escribe el código de 8 dígitos o tu PIN de administrador'; return }
+  if (codigo && !/^\d{8}$/.test(codigo)) { $('reunir-error').textContent = 'El código tiene 8 dígitos'; return }
+  if (!codigo && !/^\d{4}$/.test(pin))  { $('reunir-error').textContent = 'El PIN tiene 4 dígitos'; return }
+  $('reunir-error').textContent = 'Autorizando...'
+  const r = codigo ? await dispositivosApi('activar_codigo', { token: null, codigo }) : await dispositivosApi('activar_admin', { token: null, pin })
+  if (!r.ok) { $('reunir-error').textContent = msgDisp(r); return }
+  await guardarDispositivo({ token: r.token, rol: r.rol, empleado_uid: r.empleado_uid })
+  if (r.rol === 'admin' && pin) { await setConfig('pin_admin', pin); fijarPinAdmin(pin) }
+  $('reunir-codigo').value = ''; $('reunir-pin').value = ''; $('reunir-error').textContent = ''
+  $('reunirScreen').classList.remove('open')
+  toast('Dispositivo autorizado')
+  showRoleScreen()
+  sincronizar()
+}
+
+// ── Página Dispositivos (administrador) ──
+const fmtFecha = iso => iso ? new Date(iso).toLocaleString('es', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'
+let dispCodigoTimer = null
+
+async function renderDispositivos() {
+  const est = await estadoDispositivo()
+  const card = $('dispEstadoCard'), lista = $('dispLista'), sel = $('dispDestino')
+  if (!card) return
+  // destinos del código: cada empleado activo, u otro administrador
+  const emps = (await db.empleados.where({ negocio: NEGOCIO, activo: 1 }).toArray()).filter(e => e.uid)
+  const previo = sel.value
+  sel.innerHTML = emps.map(e => `<option value="${escH(e.uid)}">${escH(e.nombre)} (dispositivo de empleado)</option>`).join('') + '<option value="admin">Otro administrador</option>'
+  if (previo) sel.value = previo
+
+  if (!est.token || est.estado === 'no_autorizado') {
+    card.innerHTML = `<div class="lock-banner"><strong>Este dispositivo todavía no está autorizado.</strong> Escribe el PIN de administrador del negocio para autorizarlo.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
+        <input class="field" id="dispPinAuth" type="password" inputmode="numeric" maxlength="4" placeholder="PIN (4 dígitos)" style="width:150px">
+        <button class="btn primary" onclick="autorizarEsteDispositivo()">Autorizar este dispositivo</button>
+      </div>`
+    lista.innerHTML = '<div class="empty">Autoriza este dispositivo para ver la lista.</div>'
+    return
+  }
+  card.innerHTML = `<div class="report-row"><span>Este dispositivo</span><span class="badge ok">Autorizado como ${est.rol === 'admin' ? 'administrador' : 'empleado'} ✓</span></div>`
+  lista.innerHTML = '<div class="empty">Cargando…</div>'
+  const r = await dispositivosApi('listar')
+  if (!r.ok) { lista.innerHTML = `<div class="empty">${escH(msgDisp(r))}</div>`; return }
+  card.innerHTML += `<div class="report-row"><span>Exigir autorización en el servidor</span><span class="badge ${r.exigir ? 'ok' : 'warn'}">${r.exigir ? 'Activada' : 'Desactivada (modo de compatibilidad)'}</span></div>`
+  lista.innerHTML = r.dispositivos.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Dispositivo</th><th>Para</th><th>Último uso</th><th>Versión</th><th></th></tr></thead><tbody>` +
+    r.dispositivos.map(d => `<tr>
+      <td class="td-strong">${escH(d.nombre)}${d.este ? ' <span class="badge info">este</span>' : ''}</td>
+      <td>${d.rol === 'admin' ? 'Administrador' : escH(d.empleado || 'Empleado')}</td>
+      <td class="td-muted">${fmtFecha(d.ultimo_uso)}</td>
+      <td class="td-muted">${escH(d.app_version || '—')}</td>
+      <td>${d.revocado ? '<span class="badge bad">Revocado</span>' : (d.este ? '' : `<button class="ico-btn" onclick="revocarDispositivo('${escH(d.id)}')">Revocar</button>`)}</td>
+    </tr>`).join('') + '</tbody></table></div>' : '<div class="empty">Todavía no hay dispositivos autorizados.</div>'
+}
+
+async function autorizarEsteDispositivo() {
+  const pin = String($('dispPinAuth')?.value || '').trim()
+  if (!/^\d{4}$/.test(pin)) { toast('Escribe el PIN de 4 dígitos', false); return }
+  const r = await dispositivosApi('activar_admin', { token: null, pin })
+  if (!r.ok) { toast(msgDisp(r), false); return }
+  await guardarDispositivo({ token: r.token, rol: 'admin', empleado_uid: null })
+  await setConfig('pin_admin', pin); fijarPinAdmin(pin)       // el PIN local pasa a ser el del servidor
+  toast('Dispositivo autorizado'); renderDispositivos(); sincronizar()
+}
+
+async function generarCodigoUnion() {
+  const pin = String($('dispPin').value).trim(), dest = $('dispDestino').value
+  if (!/^\d{4}$/.test(pin)) { toast('Escribe tu PIN de administrador (4 dígitos)', false); return }
+  const r = await dispositivosApi('crear_codigo', { pin, rol: dest === 'admin' ? 'admin' : 'empleado', empleado_uid: dest === 'admin' ? null : dest })
+  $('dispPin').value = ''
+  if (!r.ok) { toast(msgDisp(r), false); return }
+  clearInterval(dispCodigoTimer)
+  let resta = r.expira_en_segundos || 600
+  const pinta = () => {
+    const el = $('dispCodigo'); if (!el) return clearInterval(dispCodigoTimer)
+    el.innerHTML = resta > 0
+      ? `<div class="codigo-union">${r.codigo.slice(0, 4)} ${r.codigo.slice(4)}</div><small style="color:var(--muted)">Vale ${Math.floor(resta / 60)}:${String(resta % 60).padStart(2, '0')} más · un solo uso. En el dispositivo nuevo: «Soy empleado» (o «Otro administrador») y este código.</small>`
+      : '<small style="color:var(--muted)">El código venció. Genera otro.</small>'
+    if (resta-- <= 0) clearInterval(dispCodigoTimer)
+  }
+  pinta(); dispCodigoTimer = setInterval(pinta, 1000)
+}
+
+async function revocarDispositivo(id) {
+  const pin = String($('dispPin').value).trim()
+  if (!/^\d{4}$/.test(pin)) { toast('Escribe tu PIN de administrador arriba (4 dígitos) para revocar', false); return }
+  if (!confirm('¿Revocar este dispositivo?\n\nDejará de recibir y enviar datos del negocio. Los datos que ya tiene guardados no se borran de ese dispositivo.')) return
+  const r = await dispositivosApi('revocar', { pin, dispositivo_id: id })
+  $('dispPin').value = ''
+  if (!r.ok) { toast(msgDisp(r), false); return }
+  toast('Dispositivo revocado'); renderDispositivos()
+}
+
 let empPinBuffer = ''
 let selectedEmployeeId = null
 
 function showRoleScreen() {
+  // un dispositivo de empleado no ofrece la entrada de administrador
+  estadoDispositivo().then(e => { const b = $('btnRolAdmin'); if (b) b.style.display = e.rol === 'empleado' ? 'none' : '' })
   $('roleScreen').classList.add('open')
   $('pinScreen').classList.remove('open')
   $('employeeListScreen').classList.remove('open')
@@ -144,7 +265,10 @@ function showAdminPin() {
 }
 
 async function showEmployeeList() {
-  const empleados = await db.empleados.where({ negocio: NEGOCIO, activo: 1 }).toArray()
+  const todos = await db.empleados.where({ negocio: NEGOCIO, activo: 1 }).toArray()
+  const est = await estadoDispositivo()
+  // dispositivo de empleado: solo aparece SU empleado
+  const empleados = est.rol === 'empleado' && est.empleado_uid ? todos.filter(e => e.uid === est.empleado_uid) : todos
   const cont = $('employeeListItems')
   cont.innerHTML = ''
   if (!empleados.length) {
@@ -1402,6 +1526,7 @@ function renderAll() {
     if (currentPage==='issues')     renderIssues()
     if (currentPage==='audit')      renderAudit()
     if (currentPage==='empleados')  renderEmpleados()
+    if (currentPage==='dispositivos') renderDispositivos()
   } else {
     if (currentPage==='sale')      { renderSaleCats(); renderSaleProducts(); renderTicket(); actualizarBloqueoVentas() }
     if (currentPage==='history')     renderEmployeeHistory()
@@ -1427,7 +1552,7 @@ Object.assign(window, {
   openEmpleadoModal, saveEmpleado, toggleEmpleado, deleteEmpleado, renderEmpleados,
   openCierreDia, confirmarCierreDia, verUltimoCierre, solicitarReapertura, reabrirCierre, renderMisSalarios,
   saveSalaryPct, renderConfigSalarios,
-  guardarConfigInicial,
+  guardarConfigInicial, setupModo, reunirDispositivo, renderDispositivos, autorizarEsteDispositivo, generarCodigoUnion, revocarDispositivo,
 })
 
 ;(async () => {
@@ -1454,6 +1579,8 @@ Object.assign(window, {
 
   renderAll()
   actualizarIndicador(navigator.onLine)
+  alNoAutorizado(() => $('reunirScreen').classList.add('open'))
+  if ((await getConfig('dispositivo_estado')) === 'no_autorizado') $('reunirScreen').classList.add('open')
   alConflicto(n => toast(n + ' cambio(s) no se aplicaron: otro dispositivo ya había modificado ese producto. Se restauró la versión actual.', false))
   alCambiarDatos(async () => { await cargarDatos(); await loadConfig(); renderConfigSalarios(); fillSelects(); renderAll() })
   $('syncTxt')?.addEventListener('click', async () => { await reintentarFallidos(); sincronizar() })
