@@ -7,7 +7,7 @@ const URL_BASE_DEFECTO = 'https://development.kronoxlabs.xyz/webhook'
 const TIMEOUT_MS       = 20000
 const TAM_LOTE         = 50
 const MAX_INTENTOS     = 25      // respuestas de error del servidor antes de dar la operación por fallida
-export const APP_VERSION = '2026.12.16-b2'   // viaja en cada operación y queda en sync_ops.app_version
+export const APP_VERSION = '2026.12.17-f2a'   // viaja en cada operación y queda en sync_ops.app_version
 
 // Operaciones que cambian stock: mientras haya alguna pendiente (o fallida) en este dispositivo,
 // la bajada NO pisa el stock local (el servidor aún no la ha contado).
@@ -43,6 +43,11 @@ async function getDeviceId() {
 // Lanza excepción si no hay red (fetch rechaza / timeout). Devuelve siempre {ok,status,json}.
 async function llamar(path, body) {
   const base = await getBase()
+  // Fase 2: cada dispositivo se identifica con su token (el servidor guarda solo su hash)
+  if (path === 'sync-push' || path === 'sync-pull') {
+    const t = await getConfig('device_token')
+    if (t) body = { ...body, token: t }
+  }
   const res = await fetch(`${base}/${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Mercaitoapp': WEBHOOK_HEADER },
@@ -321,6 +326,41 @@ const oyentes = []
 // main.js registra aquí lo que debe hacer cuando llegan datos nuevos del servidor
 export function alCambiarDatos(fn) { oyentes.push(fn) }
 
+// ── Dispositivo autorizado (Fase 2A) ───────────────────────────────────
+// Los datos locales NO se tocan si el dispositivo deja de estar autorizado: solo se detiene la sincronización
+// hasta que se vuelva a unir (código del administrador o su PIN).
+const oyentesNoAutorizado = []
+export function alNoAutorizado(fn) { oyentesNoAutorizado.push(fn) }
+async function marcarNoAutorizado() {
+  if ((await getConfig('dispositivo_estado')) !== 'no_autorizado') await setConfig('dispositivo_estado', 'no_autorizado')
+  for (const fn of oyentesNoAutorizado) { try { fn() } catch (e) { console.warn(e) } }
+}
+export async function guardarDispositivo({ token, rol, empleado_uid }) {
+  await setConfig('device_token', token)
+  await setConfig('device_rol', rol)
+  await setConfig('device_empleado_uid', empleado_uid || '')
+  await setConfig('dispositivo_estado', 'ok')
+}
+export async function estadoDispositivo() {
+  return {
+    token: !!(await getConfig('device_token')),
+    rol: (await getConfig('device_rol')) || null,
+    empleado_uid: (await getConfig('device_empleado_uid')) || null,
+    estado: (await getConfig('dispositivo_estado')) || null
+  }
+}
+// accion: activar_admin | activar_codigo | crear_codigo | listar | revocar | estado
+export async function dispositivosApi(accion, datos = {}) {
+  const negocio_id = datos.negocio_id || await getNegocioId()
+  const token = datos.token !== undefined ? datos.token : ((await getConfig('device_token')) || null)
+  try {
+    const r = await llamar('dispositivos', { app_ver: APP_VERSION, ...datos, negocio_id, accion, token })
+    return r.json || { ok: false, error: `HTTP ${r.status}` }
+  } catch (e) {
+    return { ok: false, error: 'sin_conexion' }
+  }
+}
+
 // main.js avisa al usuario cuando el servidor no aplicó un cambio porque otro dispositivo ya lo había modificado
 const oyentesConflicto = []
 export function alConflicto(fn) { oyentesConflicto.push(fn) }
@@ -330,6 +370,8 @@ export async function sincronizar() {
   if (corriendo) return
   const negocio_id = await getNegocioId()
   if (!negocio_id || !navigator.onLine) { await refrescarIndicador(false); return }
+
+  if ((await getConfig('dispositivo_estado')) === 'no_autorizado') { await refrescarIndicador(false, 'Dispositivo no autorizado'); return }
 
   corriendo = true
   try {
@@ -383,6 +425,7 @@ async function subirPendientes(negocio_id) {
     if (!r.ok || r.json?.ok !== true) {
       const msg = r.json?.error || `HTTP ${r.status}`
       if (msg === 'licencia_inactiva') throw new Error('Licencia inactiva o vencida')
+      if (msg === 'dispositivo_no_autorizado') { await marcarNoAutorizado(); throw new Error('Dispositivo no autorizado') }
       for (const { it } of lote) await registrarFallo(it, msg, false)
       break    // el servidor está fallando: no seguir insistiendo con más lotes
     }
@@ -431,6 +474,7 @@ async function resolverSiembra(negocio_id) {
   const r = await llamar('sync-pull', { negocio_id, since: 0, limit: 1 })
   if (!r.ok || r.json?.ok !== true) {
     const msg = r.json?.error || `HTTP ${r.status}`
+    if (msg === 'dispositivo_no_autorizado') { await marcarNoAutorizado(); throw new Error('Dispositivo no autorizado') }
     throw new Error(msg === 'licencia_inactiva' ? 'Licencia inactiva o vencida' : `No se pudo consultar el negocio: ${msg}`)
   }
   if (!(Number(r.json.max_seq) > 0)) {                       // el negocio no tiene nada: primer dispositivo
@@ -573,6 +617,7 @@ export async function bajarCambios(negocio_id) {
     const r = await llamar('sync-pull', { negocio_id, since: cursor, limit: 500 })
     if (!r.ok || r.json?.ok !== true) {
       const msg = r.json?.error || `HTTP ${r.status}`
+      if (msg === 'dispositivo_no_autorizado') { await marcarNoAutorizado(); throw new Error('Dispositivo no autorizado') }
       throw new Error(msg === 'licencia_inactiva' ? 'Licencia inactiva o vencida' : `Bajada falló: ${msg}`)
     }
     const j = r.json
