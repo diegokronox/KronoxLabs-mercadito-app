@@ -438,6 +438,10 @@
         <span class="top-title" id="topTitle">Nueva venta</span>
       </div>
       <div class="top-right">
+        <button class="sync-btn" id="syncBtn" data-estado="off" type="button" aria-label="Sincronizar ahora">
+          <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          <span id="syncBtnTxt">Sincronizar</span>
+        </button>
         <span class="top-date" id="today"></span>
         <span class="role-tag emp" id="roleTag">Empleado</span>
       </div>
@@ -620,7 +624,25 @@
         </div>
       </section>
 
-      <!-- ADMIN: EMPLEADOS -->
+      <!-- ADMIN: CIERRES DE EMPLEADOS -->
+      <section class="page" id="admin-cierres">
+        <div class="page-head">
+          <div><h1>Cierres de empleados</h1><p>Consulta el detalle de cada cierre y descárgalo a tu dispositivo.</p></div>
+          <button class="btn ghost" onclick="descargarCierresFiltrados()">⬇ Descargar lista</button>
+        </div>
+        <div class="card" style="padding:14px;margin-bottom:12px">
+          <div class="form-row" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px">
+            <div><label class="field-label">Empleado</label><select class="field" id="cierresEmp" onchange="renderCierres()"></select></div>
+            <div><label class="field-label">Desde</label><input class="field" type="date" id="cierresDesde" onchange="renderCierres()"></div>
+            <div><label class="field-label">Hasta</label><input class="field" type="date" id="cierresHasta" onchange="renderCierres()"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="table-wrap"><table class="table"><thead><tr><th>Fecha</th><th>Empleado</th><th>Ventas</th><th>Total</th><th>Salario</th><th>Estado</th><th></th></tr></thead><tbody id="cierresRows"></tbody></table></div>
+        </div>
+      </section>
+
+      <!-- ADMIN: DISPOSITIVOS -->
       <section class="page" id="admin-dispositivos">
         <div class="page-head">
           <div><h1>Dispositivos</h1><p>Solo los dispositivos autorizados pueden leer y enviar datos del negocio.</p></div>
