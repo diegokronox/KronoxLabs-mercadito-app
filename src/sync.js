@@ -378,37 +378,67 @@ const oyentesConflicto = []
 export function alConflicto(fn) { oyentesConflicto.push(fn) }
 let bajadaCompleta = false
 
-export async function sincronizar() {
-  if (corriendo) return
+let repetir = false          // se pidió sincronizar mientras ya había una en curso: se repite al terminar
+let reintento = null         // temporizador de reintento tras un fallo (sin red real, servidor ocupado…)
+let fallosSeguidos = 0
+function programarReintento() {
+  clearTimeout(reintento)
+  const espera = Math.min(60000, 4000 * 2 ** Math.min(fallosSeguidos, 4))      // 4s, 8s, 16s, 32s, 60s…
+  reintento = setTimeout(() => { if (navigator.onLine) sincronizar() }, espera)
+}
+function pintarGirando(si) {
+  if (typeof document === 'undefined') return
+  document.getElementById('syncBtn')?.classList.toggle('girando', !!si)
+}
+
+// Devuelve {ok, error?, cambios}. Nunca lanza: un fallo deja los datos locales intactos y reintenta solo.
+export async function sincronizar(opciones = {}) {
+  if (corriendo) { repetir = true; return { ok: true, enCurso: true } }
   const negocio_id = await getNegocioId()
-  if (!negocio_id || !navigator.onLine) { await refrescarIndicador(false); return }
+  if (!negocio_id) { await refrescarIndicador(false); return { ok: false, error: 'Sin configurar' } }
+  if (!navigator.onLine) { await refrescarIndicador(false); return { ok: false, error: 'Sin conexión' } }
 
-  if ((await getConfig('dispositivo_estado')) === 'no_autorizado') { await refrescarIndicador(false, 'Dispositivo no autorizado'); return }
-  if (appDesactualizada) { await refrescarIndicador(false, 'App desactualizada: actualiza Mercaito'); return }
+  if ((await getConfig('dispositivo_estado')) === 'no_autorizado') { await refrescarIndicador(false, 'Dispositivo no autorizado'); return { ok: false, error: 'Dispositivo no autorizado' } }
+  if (appDesactualizada) { await refrescarIndicador(false, 'App desactualizada: actualiza Mercaito'); return { ok: false, error: 'App desactualizada' } }
 
-  corriendo = true
+  corriendo = true; pintarGirando(true)
+  let resultado = { ok: true, cambios: 0 }
   try {
     let cambios = 0
     // PRIMERO BAJAR: un dispositivo no sube nada hasta haber decidido, con el servidor delante, qué hacer con su catálogo local.
     let estado = await getConfig('siembra_catalogo')
     if (!estado) estado = await resolverSiembra(negocio_id)
+    let sigueBajando = false
     if (estado === 'remap') {
       cambios += await bajarCambios(negocio_id)
       if (bajadaCompleta) { cambios += await remapearTrasBajada(negocio_id) }
-      else { await refrescarIndicador(true); return }        // la bajada inicial aún no termina: se sigue en el próximo ciclo
+      else sigueBajando = true                                // la bajada inicial aún no termina: se sigue en el próximo ciclo
     }
-    await subirPendientes(negocio_id)
-    cambios += await bajarCambios(negocio_id)
+    if (!sigueBajando) {
+      await subirPendientes(negocio_id)
+      cambios += await bajarCambios(negocio_id)
+      if (!bajadaCompleta) sigueBajando = true
+    }
     await refrescarIndicador(true)
+    fallosSeguidos = 0; clearTimeout(reintento)
+    resultado = { ok: true, cambios }
+    // Lo descargado SIEMPRE se muestra en pantalla, también cuando la bajada quedó a medias
     if (cambios > 0) {
       for (const fn of oyentes) { try { await fn() } catch (e) { console.warn(e) } }
     }
+    if (sigueBajando) repetir = true                          // quedan datos por bajar: siguiente vuelta inmediata
   } catch (e) {
     console.warn('Sync no disponible:', e.message)
+    fallosSeguidos++
     await refrescarIndicador(false, e.message)
+    resultado = { ok: false, error: e.message }
+    if (!/autorizado|desactualizada|Licencia/i.test(e.message)) programarReintento()
   } finally {
-    corriendo = false
+    corriendo = false; pintarGirando(false)
   }
+  if (repetir && resultado.ok) { repetir = false; return sincronizar() }
+  repetir = false
+  return resultado
 }
 export const intentarSync = sincronizar   // nombre anterior, por compatibilidad
 
@@ -840,18 +870,31 @@ function pintarIndicador(conectado, pend, fallidos, error) {
   if (typeof document === 'undefined') return
   const led = document.getElementById('syncLed')
   const txt = document.getElementById('syncTxt')
-  if (!led || !txt) return
+  const btn = document.getElementById('syncBtn')
+  const lbl = document.getElementById('syncBtnTxt')
   const todoOk = conectado && !pend && !fallidos
-  led.className = 'sync-led' + (todoOk ? ' ok' : '')
-  if (!conectado)      txt.textContent = 'Sin conexión — datos locales' + (pend ? ` · ${pend} por enviar` : '') + (error ? ` (${error})` : '')
-  else if (fallidos)   txt.textContent = `⚠ ${fallidos} cambio(s) no se pudieron enviar — toca aquí para reintentar`
-  else if (pend)       txt.textContent = `Enviando… ${pend} por enviar`
-  else                 txt.textContent = 'Sincronizado con servidor'
+  const estado = !conectado ? 'off' : (fallidos ? 'err' : pend ? 'warn' : 'ok')
+  if (led) led.className = 'sync-led' + (todoOk ? ' ok' : '')
+  let mensaje
+  if (!conectado)      mensaje = 'Sin conexión — datos locales' + (pend ? ` · ${pend} por enviar` : '') + (error ? ` (${error})` : '')
+  else if (fallidos)   mensaje = `⚠ ${fallidos} cambio(s) no se pudieron enviar — toca aquí para reintentar`
+  else if (pend)       mensaje = `Enviando… ${pend} por enviar`
+  else                 mensaje = 'Sincronizado con servidor'
+  if (txt) txt.textContent = mensaje
+  if (btn) {
+    btn.dataset.estado = estado
+    btn.title = mensaje + ' · toca para sincronizar ahora'
+    if (lbl) lbl.textContent = estado === 'ok' ? 'Sincronizado' : estado === 'off' ? 'Sin conexión' : estado === 'err' ? 'Reintentar' : `Enviando ${pend}`
+  }
 }
 
 export function actualizarIndicador(conectado) { refrescarIndicador(conectado) }   // nombre anterior
 
 if (typeof window !== 'undefined' && window.addEventListener) {
-  window.addEventListener('online',  () => sincronizar())
+  // Al volver la conexión: sincroniza ya, y reintenta si la red aún no está lista (el evento 'online' llega antes que el internet real)
+  window.addEventListener('online', () => { fallosSeguidos = 0; sincronizar(); setTimeout(() => sincronizar(), 3000) })
   window.addEventListener('offline', () => refrescarIndicador(false))
+  // Al volver a abrir/enfocar la app (PWA en segundo plano) se pone al día enseguida
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && navigator.onLine) sincronizar() })
+  window.addEventListener('focus', () => { if (navigator.onLine) sincronizar() })
 }
