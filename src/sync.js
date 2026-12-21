@@ -7,7 +7,7 @@ const URL_BASE_DEFECTO = 'https://development.kronoxlabs.xyz/webhook'
 const TIMEOUT_MS       = 20000
 const TAM_LOTE         = 50
 const MAX_INTENTOS     = 25      // respuestas de error del servidor antes de dar la operación por fallida
-export const APP_VERSION = '2026.12.17-f2a'   // viaja en cada operación y queda en sync_ops.app_version
+export const APP_VERSION = '2026.12.18-f2bc'   // viaja en cada operación y queda en sync_ops.app_version
 
 // Operaciones que cambian stock: mientras haya alguna pendiente (o fallida) en este dispositivo,
 // la bajada NO pisa el stock local (el servidor aún no la ha contado).
@@ -46,7 +46,7 @@ async function llamar(path, body) {
   // Fase 2: cada dispositivo se identifica con su token (el servidor guarda solo su hash)
   if (path === 'sync-push' || path === 'sync-pull') {
     const t = await getConfig('device_token')
-    if (t) body = { ...body, token: t }
+    body = { ...body, app_ver: APP_VERSION, ...(t ? { token: t } : {}) }      // la versión permite al servidor pedir una app más nueva
   }
   const res = await fetch(`${base}/${path}`, {
     method: 'POST',
@@ -68,6 +68,7 @@ const payloadProducto = p => ({
   uid: p.uid, n: p.n, cat: p.cat, price: p.price, cost: p.cost, stock: p.stock, expiry: p.expiry || '',
   base_ver: p.cat_ver ?? null     // versión del producto que este dispositivo veía al editar (null = creación o dato sin versión)
 })
+export const empleadoPayload = e => payloadEmpleado(e)
 const payloadEmpleado = e => ({
   uid: e.uid, nombre: e.nombre, telefono: e.telefono || '', fechaInicio: e.fechaInicio || '',
   activo: e.activo ? 1 : 0, pin_hash: e.pin_hash, pin_salt: e.pin_salt
@@ -335,6 +336,17 @@ async function marcarNoAutorizado() {
   if ((await getConfig('dispositivo_estado')) !== 'no_autorizado') await setConfig('dispositivo_estado', 'no_autorizado')
   for (const fn of oyentesNoAutorizado) { try { fn() } catch (e) { console.warn(e) } }
 }
+// ── Versión mínima (Fase 2C) ───────────────────────────────────────────
+// Si el servidor exige una versión más nueva, esta app deja de sincronizar (sin tocar los datos locales ni la cola) y
+// avisa al usuario. Al recargar con la versión nueva, sigue sola.
+let appDesactualizada = false
+const oyentesVersion = []
+export function alAppDesactualizada(fn) { oyentesVersion.push(fn) }
+function marcarDesactualizada(minima) {
+  appDesactualizada = true
+  for (const fn of oyentesVersion) { try { fn(minima) } catch (e) { console.warn(e) } }
+}
+
 export async function guardarDispositivo({ token, rol, empleado_uid }) {
   await setConfig('device_token', token)
   await setConfig('device_rol', rol)
@@ -372,6 +384,7 @@ export async function sincronizar() {
   if (!negocio_id || !navigator.onLine) { await refrescarIndicador(false); return }
 
   if ((await getConfig('dispositivo_estado')) === 'no_autorizado') { await refrescarIndicador(false, 'Dispositivo no autorizado'); return }
+  if (appDesactualizada) { await refrescarIndicador(false, 'App desactualizada: actualiza Mercaito'); return }
 
   corriendo = true
   try {
@@ -426,6 +439,7 @@ async function subirPendientes(negocio_id) {
       const msg = r.json?.error || `HTTP ${r.status}`
       if (msg === 'licencia_inactiva') throw new Error('Licencia inactiva o vencida')
       if (msg === 'dispositivo_no_autorizado') { await marcarNoAutorizado(); throw new Error('Dispositivo no autorizado') }
+      if (msg === 'app_desactualizada') { marcarDesactualizada(r.json?.minima); throw new Error('App desactualizada') }
       for (const { it } of lote) await registrarFallo(it, msg, false)
       break    // el servidor está fallando: no seguir insistiendo con más lotes
     }
@@ -475,6 +489,7 @@ async function resolverSiembra(negocio_id) {
   if (!r.ok || r.json?.ok !== true) {
     const msg = r.json?.error || `HTTP ${r.status}`
     if (msg === 'dispositivo_no_autorizado') { await marcarNoAutorizado(); throw new Error('Dispositivo no autorizado') }
+    if (msg === 'app_desactualizada') { marcarDesactualizada(r.json?.minima); throw new Error('App desactualizada') }
     throw new Error(msg === 'licencia_inactiva' ? 'Licencia inactiva o vencida' : `No se pudo consultar el negocio: ${msg}`)
   }
   if (!(Number(r.json.max_seq) > 0)) {                       // el negocio no tiene nada: primer dispositivo
@@ -618,6 +633,7 @@ export async function bajarCambios(negocio_id) {
     if (!r.ok || r.json?.ok !== true) {
       const msg = r.json?.error || `HTTP ${r.status}`
       if (msg === 'dispositivo_no_autorizado') { await marcarNoAutorizado(); throw new Error('Dispositivo no autorizado') }
+      if (msg === 'app_desactualizada') { marcarDesactualizada(r.json?.minima); throw new Error('App desactualizada') }
       throw new Error(msg === 'licencia_inactiva' ? 'Licencia inactiva o vencida' : `Bajada falló: ${msg}`)
     }
     const j = r.json
