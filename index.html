@@ -49,6 +49,16 @@
     </button>
   </div>
 </div>
+<!-- APP DESACTUALIZADA -->
+<div class="pin-screen" id="appVieja" style="z-index:400">
+  <div class="pin-box" style="gap:14px">
+    <div class="pin-logo">M</div>
+    <div class="pin-title">Actualiza Mercaito</div>
+    <div class="pin-sub" id="appVieja-msg"></div>
+    <button class="btn primary full" onclick="actualizarApp()">Actualizar ahora</button>
+    <div class="pin-sub" style="font-size:12px">Necesita internet. Si sigue igual, cierra la app por completo y ábrela de nuevo.</div>
+  </div>
+</div>
 <!-- DISPOSITIVO NO AUTORIZADO -->
 <div class="pin-screen" id="reunirScreen" style="z-index:300">
   <div class="pin-box" style="gap:14px">
@@ -329,6 +339,20 @@
   </div>
 </div>
 
+<!-- MODAL: PIN DE ADMINISTRADOR (acciones sensibles) -->
+<div class="modal-bg" id="pinConfirmModal" style="z-index:250">
+  <div class="modal" style="max-width:340px">
+    <div class="modal-head"><h3 id="pinConfirmTitulo">Confirma con tu PIN</h3></div>
+    <div class="modal-body">
+      <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Esta acción se verifica en el servidor y necesita internet.</p>
+      <input class="field" id="pinConfirmInput" type="password" inputmode="numeric" maxlength="4" placeholder="PIN de administrador (4 dígitos)" onkeydown="if(event.key==='Enter')pinConfirmar(true)">
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="pinConfirmar(false)">Cancelar</button>
+      <button class="btn primary" onclick="pinConfirmar(true)">Confirmar</button>
+    </div>
+  </div>
+</div>
 <!-- MODAL: EMPLEADO -->
 <div class="modal-bg" id="empleadoModal">
   <div class="modal">
@@ -610,6 +634,17 @@
               <input class="field" id="dispPin" type="password" inputmode="numeric" maxlength="4" placeholder="4 dígitos" style="width:150px"></div>
             <button class="btn primary" onclick="generarCodigoUnion()">Generar código</button>
             <div id="dispCodigo" style="margin-top:14px"></div>
+          </div>
+        </div>
+        <div class="card" style="margin-bottom:14px"><div class="card-head"><div><h3>PIN de administrador</h3><p>Se guarda solo como hash en el servidor. Cámbialo si alguien más lo conoce.</p></div></div>
+          <div class="card-body">
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <input class="field" id="pinActual" type="password" inputmode="numeric" maxlength="4" placeholder="PIN actual" style="width:130px">
+              <input class="field" id="pinNuevo"  type="password" inputmode="numeric" maxlength="4" placeholder="PIN nuevo" style="width:130px">
+              <input class="field" id="pinNuevo2" type="password" inputmode="numeric" maxlength="4" placeholder="Repite el nuevo" style="width:130px">
+              <button class="btn" onclick="cambiarPinAdmin()">Cambiar PIN</button>
+            </div>
+            <small style="color:var(--muted)">En otros dispositivos de administrador, escribe el PIN nuevo al entrar: se actualiza solo.</small>
           </div>
         </div>
         <div class="card"><div class="card-body" id="dispLista"></div></div>
