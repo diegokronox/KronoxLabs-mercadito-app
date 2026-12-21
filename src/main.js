@@ -15,6 +15,7 @@ const ADMIN_NAV = [
   ['reports','Reportes','<svg viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>'],
   ['issues','Incidencias','<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'],
   ['audit','Auditoría','<svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>'],
+  ['cierres','Cierres','<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="15" y2="17"/></svg>'],
   ['dispositivos','Dispositivos','<svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>'],
   ['empleados','Empleados','<svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>'],
 ]
@@ -28,7 +29,7 @@ const EMP_NAV = [
 const TITLES = {
   dashboard:'Resumen general', inventory:'Inventario', purchases:'Compras y facturas',
   reports:'Reportes', issues:'Incidencias', audit:'Auditoría',
-  sale:'Nueva venta', history:'Mis ventas', empleados:'Empleados', salarios:'Mis salarios', dispositivos:'Dispositivos'
+  sale:'Nueva venta', history:'Mis ventas', empleados:'Empleados', salarios:'Mis salarios', dispositivos:'Dispositivos', cierres:'Cierres de empleados'
 }
 
 let products=[], sales=[], purchases=[], issues=[], auditLog=[]
@@ -585,8 +586,9 @@ async function deleteProduct(id) {
 
 function renderSaleCats() {
   $('saleCats').innerHTML = ['Todos', ...new Set(products.map(p => p.cat))].map(c => `
-    <button class="tab${saleCat===c?' active':''}" onclick="saleCat='${c}';renderSaleCats();renderSaleProducts()">${c}</button>`).join('')
+    <button class="tab${saleCat===c?' active':''}" data-cat="${escH(c)}" onclick="setSaleCat(this.dataset.cat)">${escH(c)}</button>`).join('')
 }
+function setSaleCat(c) { saleCat = c; renderSaleCats(); renderSaleProducts() }
 
 function renderSaleProducts() {
   const q   = ($('saleSearch').value || '').toLowerCase()
@@ -650,18 +652,29 @@ function setPayMethod(m) {
   updateChange()
 }
 
+// Cálculo único de pago. En mixto la transferencia puede superar el total: el vuelto sale de (transferencia + efectivo − total).
+function calcPago(total, transfer, received) {
+  transfer = Math.max(0, Number(transfer) || 0); received = Math.max(0, Number(received) || 0)
+  const pagado = transfer + received
+  return {
+    transfer, received, pagado,
+    transferAplicada: Number(Math.min(transfer, total).toFixed(2)),
+    cashDue: Number(Math.max(0, total - transfer).toFixed(2)),
+    faltante: Number(Math.max(0, total - pagado).toFixed(2)),
+    change: Number(Math.max(0, pagado - total).toFixed(2))
+  }
+}
+
 function updateChange() {
-  const total    = cart.reduce((a,x) => a + x.price * x.qty, 0)
-  const transfer = Math.max(0, Number($('transferAmount')?.value || 0))
-  const cashDue  = Math.max(0, total - transfer)
-  const received = Number($('received')?.value || 0)
+  const total = cart.reduce((a,x) => a + x.price * x.qty, 0)
+  const p = calcPago(total, $('transferAmount')?.value, $('received')?.value)
   const changeRow = $('changeRow')
   if (changeRow) {
-    const change = received - cashDue
-    changeRow.style.display = received > 0 ? 'flex' : 'none'
+    changeRow.style.display = (p.received > 0 || p.transfer > 0) ? 'flex' : 'none'
     if ($('changeAmt')) {
-      $('changeAmt').textContent = money(Math.max(0, change))
-      $('changeAmt').style.color = change >= 0 ? 'var(--green)' : 'var(--red)'
+      const falta = p.faltante > 0
+      $('changeAmt').textContent = falta ? 'Faltan ' + money(p.faltante) : money(p.change)
+      $('changeAmt').style.color = falta ? 'var(--red)' : 'var(--green)'
     }
   }
 }
@@ -690,18 +703,20 @@ function renderTicket() {
 async function checkout() {
   if (await ventasBloqueadas()) { toast('Ya hiciste tu cierre de hoy. No puedes registrar más ventas.', false); return }
   if (!cart.length) { toast('Añade al menos un producto', false); return }
-  const total    = cart.reduce((a,x) => a + x.price * x.qty, 0)
-  const transfer = Math.max(0, Number($('transferAmount')?.value || 0))
-  const cashDue  = Number((total - transfer).toFixed(2))
-  const received = Number($('received')?.value || 0)
-  if (transfer > total + .001) { toast('La transferencia no puede superar el total', false); return }
-  if (payMethod !== 'transfer' && cashDue > 0.001 && received < cashDue) { toast('El efectivo no cubre la parte pendiente', false); return }
+  const total = cart.reduce((a,x) => a + x.price * x.qty, 0)
+  let transfer, cashDue, received, change
+  if (payMethod === 'transfer') {                         // transferencia pura: todo va a transferencia, sin efectivo ni vuelto
+    transfer = total; cashDue = 0; received = 0; change = 0
+  } else {
+    const p = calcPago(total, payMethod === 'mixed' ? $('transferAmount')?.value : 0, $('received')?.value)
+    if (p.faltante > 0.001) { toast('El pago no cubre el total. Faltan ' + money(p.faltante), false); return }
+    transfer = p.transferAplicada; cashDue = Number((total - transfer).toFixed(2)); received = p.received; change = p.change
+  }
   for (const it of cart) {
     const p = products.find(x => x.id === it.id)
     if (!p || p.stock < it.qty) { toast('Stock insuficiente: ' + it.n, false); return }
   }
-  const change = Number((received - cashDue).toFixed(2))
-  const method = payMethod === 'transfer' ? 'transfer' : (transfer > 0 && cashDue > 0 ? 'mixed' : 'cash')
+  const method = payMethod === 'transfer' ? 'transfer' : transfer > 0 ? (cashDue > 0 || received > 0 ? 'mixed' : 'transfer') : 'cash'
   const emp = getEmployee()
   const sale = {
     uid: crypto.randomUUID(), ts: new Date().toISOString(),
@@ -1084,13 +1099,11 @@ function updateEditSaleTotals() {
   if (!editingSaleId) return
   const items    = getEditedItems()
   const total    = items.reduce((a,x) => a + x.price * x.qty, 0)
-  const transfer = Number($('editTransfer').value || 0)
-  const cashDue  = Math.max(0, total - transfer)
-  const received = Number($('editReceived').value || 0)
+  const p = calcPago(total, $('editTransfer').value, $('editReceived').value)
   $('editTotal').textContent   = money(total)
-  $('editCashDue').textContent = money(cashDue)
-  $('editChange').textContent  = money(Math.max(0, received - cashDue))
-  $('editChange').style.color  = received >= cashDue ? 'var(--green)' : 'var(--red)'
+  $('editCashDue').textContent = money(p.cashDue)
+  $('editChange').textContent  = p.faltante > 0 ? 'Faltan ' + money(p.faltante) : money(p.change)
+  $('editChange').style.color  = p.faltante > 0 ? 'var(--red)' : 'var(--green)'
 }
 
 async function saveSaleEdit() {
@@ -1101,12 +1114,10 @@ async function saveSaleEdit() {
   const oldItems = sale.items.map(x => ({...x})), oldTotal = sale.total
   const newItems = getEditedItems()
   const newTotal = Number(newItems.reduce((a,x) => a + x.price * x.qty, 0).toFixed(2))
-  const transfer = Number($('editTransfer').value || 0)
-  const cashDue  = Number((newTotal - transfer).toFixed(2))
-  const received = Number($('editReceived').value || 0)
+  const pg = calcPago(newTotal, $('editTransfer').value, $('editReceived').value)
+  const transfer = pg.transferAplicada, cashDue = Number((newTotal - transfer).toFixed(2)), received = pg.received
   if (!newItems.length) { toast('La venta debe tener al menos un producto', false); return }
-  if (transfer < 0 || transfer > newTotal) { toast('La transferencia debe estar entre 0 y el total', false); return }
-  if (received < cashDue) { toast('El efectivo recibido no cubre la parte en efectivo', false); return }
+  if (pg.faltante > 0.001) { toast('El pago no cubre el total. Faltan ' + money(pg.faltante), false); return }
   oldItems.forEach(it => { const p = products.find(x => x.id === it.id); if (p) p.stock += it.qty })
   for (const it of newItems) {
     const p = products.find(x => x.id === it.id)
@@ -1116,8 +1127,8 @@ async function saveSaleEdit() {
     }
   }
   for (const it of newItems) { const p = products.find(x => x.id === it.id); p.stock -= it.qty; await db.productos.put(p) }
-  const change = Number((received - cashDue).toFixed(2))
-  const method = transfer > 0 && cashDue > 0 ? 'mixed' : transfer > 0 ? 'transfer' : 'cash'
+  const change = pg.change
+  const method = transfer > 0 ? (cashDue > 0 || received > 0 ? 'mixed' : 'transfer') : 'cash'
   const changeRecord = {
     date:stamp(), employee:sale.employee||'Empleado', reason,
     before:{items:oldItems, total:oldTotal},
@@ -1310,11 +1321,11 @@ function tablaVentasCierre(ventas) {
     </tr>`).join('') + '</tbody></table></div>'
 }
 
-async function mostrarCierre(c, { propio }) {
+async function mostrarCierre(c, { propio, admin = false }) {
   const ventas = await ventasDeCierre(c)
   const activas = ventas.filter(v => v.status !== 'void')
   const incompleto = activas.length < Number(c.cantidadVentas || 0)
-  $('cierreDiaModal').querySelector('.modal-head h3').textContent = propio ? 'Cierre del día' : 'Último cierre'
+  $('cierreDiaModal').querySelector('.modal-head h3').textContent = admin ? 'Detalle del cierre' : propio ? 'Cierre del día' : 'Último cierre'
   let cabecera, pie = ''
   if (propio) {
     cabecera = `
@@ -1334,7 +1345,7 @@ async function mostrarCierre(c, { propio }) {
     cabecera = `
       <div style="padding:2px 0 12px">
         <h3 style="margin:0 0 4px">Cierre de ${escH(c.empleadoNombre)}</h3>
-        <p style="color:var(--muted);margin:0">${escH(c.fecha)} · ${hhmm(c.timestamp)} · solo lectura, para contrastar con tu inventario y tu caja</p>
+        <p style="color:var(--muted);margin:0">${escH(c.fecha)} · ${hhmm(c.timestamp)} · ${admin ? (c.estado === 'reabierto' ? 'reabierto (historial)' : 'cierre vigente') : 'solo lectura, para contrastar con tu inventario y tu caja'}</p>
       </div>`
   }
   $('cierreDiaBody').innerHTML = `${cabecera}
@@ -1343,14 +1354,24 @@ async function mostrarCierre(c, { propio }) {
       <div class="stat"><label>Total vendido</label><strong>${money(c.totalVentas)}</strong></div>
       <div class="stat s-green"><label>Efectivo</label><strong>${money(c.desglose?.cash || 0)}</strong></div>
       <div class="stat s-blue"><label>Transferencias</label><strong>${money(c.desglose?.transfer || 0)}</strong></div>
-      ${propio ? `<div class="stat" style="grid-column:1/3"><label>Tu salario</label><strong>${money(c.salario)} CUP</strong></div>` : ''}
+      ${(propio || admin) ? `<div class="stat" style="grid-column:1/3"><label>${admin ? 'Salario (' + escH(c.pctSalario ?? '') + '%)' : 'Tu salario'}</label><strong>${money(c.salario)} CUP</strong></div>` : ''}
     </div>
     <h4 style="margin:16px 0 4px">Ventas de este cierre</h4>
     ${tablaVentasCierre(ventas)}
     ${incompleto ? `<p class="td-muted" style="font-size:12px;margin-top:6px">Este dispositivo solo tiene ${activas.length} de ${c.cantidadVentas} ventas de este cierre. Conéctate para ver todas.</p>` : ''}
     ${pie}`
-  $('cierreDiaFoot').innerHTML = `<button class="btn primary full" onclick="closeModal('cierreDiaModal')">Entendido</button>`
+  $('cierreDiaFoot').innerHTML = admin
+    ? `<button class="btn" onclick="descargarCierre('${escH(c.uid)}')">⬇ Descargar</button><button class="btn primary" onclick="closeModal('cierreDiaModal')">Cerrar</button>`
+    : `<button class="btn primary full" onclick="closeModal('cierreDiaModal')">Entendido</button>`
   openModal('cierreDiaModal')
+}
+
+async function sincronizarAhora() {
+  if (!navigator.onLine) { toast('Sin conexión. Los datos se enviarán solos cuando vuelva internet', false); return }
+  toast('Sincronizando…')
+  await reintentarFallidos()
+  const r = await sincronizar({ forzar: true })
+  toast(r?.ok === false ? 'No se pudo sincronizar: ' + (r.error || 'inténtalo de nuevo') : 'Sincronizado ✓', r?.ok !== false)
 }
 
 async function openCierreDia() {
@@ -1406,6 +1427,7 @@ async function confirmarCierreDia() {
     fecha:hoy, totalVentas:total, cantidadVentas:ss.length,
     salario, pctSalario:salaryPct, desglose:{cash, transfer}, timestamp:Date.parse(ts)
   })
+  marcarCierreVisto(emp, cierreUid)
   await registrarAudit('Cierre de día', `${emp.nombre} · Ventas: ${money(total)} · Salario: ${money(salario)} CUP (${salaryPct}%)`)
   await encolar('cierre_dia', { uid:cierreUid, ts, empleado_uid:emp.uid, empleadoId:emp.id, empleadoNombre:emp.nombre, fecha:hoy, totalVentas:total, cantidadVentas:ss.length, salario, pctSalario:salaryPct, desglose:{cash, transfer} })
   renderAll()
@@ -1434,17 +1456,24 @@ async function solicitarReapertura(cierreUid) {
   await mostrarCierre(c, { propio: true })
 }
 
-// El empleado que entra ve el último cierre de OTRO empleado (sin salario) para contrastar datos.
+// Último cierre vigente del negocio, sea de quien sea (un mismo empleado puede trabajar dos días seguidos).
+async function ultimoCierreNegocio() {
+  const todos = (await db.cierres.where('negocio').equals(NEGOCIO).toArray()).filter(c => c.estado !== 'reabierto')
+  return todos.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0] || null
+}
+const claveVisto = emp => 'mercaito_ult_visto:' + NEGOCIO + ':' + (emp?.uid || emp?.id || 'x')   // localStorage: sobrevive al cierre de la app
+function marcarCierreVisto(emp, uid) { try { localStorage.setItem(claveVisto(emp), uid) } catch {} }
+function cierreYaVisto(emp, uid) { try { return localStorage.getItem(claveVisto(emp)) === uid } catch { return false } }
+
+// auto=true: aviso al entrar; solo sale si ese cierre aún no se le mostró a este empleado en este dispositivo.
 async function verUltimoCierre(auto = false) {
   const emp = getEmployee()
   if (!emp) return
-  const otros = (await db.cierres.where('negocio').equals(NEGOCIO).filter(c => c.estado !== 'reabierto' && !esDe(c, emp)).toArray())
-    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-  const ult = otros[0]
-  if (!ult) { if (!auto) toast('Todavía no hay un cierre de otro empleado', false); return }
+  const ult = await ultimoCierreNegocio()
+  if (!ult) { if (!auto) toast('Todavía no hay ningún cierre', false); return }
   if (auto) {
-    if (sessionStorage.getItem('mercaito_ult_visto') === ult.uid) return
-    sessionStorage.setItem('mercaito_ult_visto', ult.uid)
+    if (cierreYaVisto(emp, ult.uid) || esDe(ult, emp)) { marcarCierreVisto(emp, ult.uid); return }   // el propio cierre ya lo vio al hacerlo
+    marcarCierreVisto(emp, ult.uid)
   }
   await mostrarCierre(ult, { propio: false })
 }
@@ -1473,6 +1502,79 @@ async function actualizarBloqueoVentas() {
 }
 
 function openClose() { openCierreDia() }
+
+// ── Admin: lista de cierres, detalle y descarga ───────────────────────────
+const csvCelda = v => { const t = String(v ?? ''); return /[",;\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t }
+const csvFila = a => a.map(csvCelda).join(',')
+
+async function filtrarCierres() {
+  const emp = $('cierresEmp')?.value || '', desde = $('cierresDesde')?.value || '', hasta = $('cierresHasta')?.value || ''
+  return (await db.cierres.where('negocio').equals(NEGOCIO).toArray())
+    .filter(c => (!emp || c.empleadoNombre === emp) && (!desde || c.fecha >= desde) && (!hasta || c.fecha <= hasta))
+    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+}
+
+async function renderCierres() {
+  if (!$('cierresRows')) return
+  const todos = await db.cierres.where('negocio').equals(NEGOCIO).toArray()
+  const sel = $('cierresEmp'), actual = sel.value
+  sel.innerHTML = '<option value="">Todos los empleados</option>' + [...new Set(todos.map(c => c.empleadoNombre).filter(Boolean))].sort().map(n => `<option value="${escH(n)}">${escH(n)}</option>`).join('')
+  sel.value = actual
+  const lista = await filtrarCierres()
+  $('cierresRows').innerHTML = lista.map(c => `
+    <tr>
+      <td>${escH(c.fecha)}<br><small class="td-muted">${hhmm(c.timestamp)}</small></td>
+      <td class="td-strong">${escH(c.empleadoNombre)}</td>
+      <td>${c.cantidadVentas}</td>
+      <td>${money(c.totalVentas)}</td>
+      <td>${money(c.salario)}</td>
+      <td>${c.estado === 'reabierto' ? '<span class="badge warn">Reabierto</span>' : '<span class="badge ok">Vigente</span>'}</td>
+      <td style="white-space:nowrap">
+        <button class="btn-sm" onclick="verCierreAdmin('${escH(c.uid)}')">Ver detalle</button>
+        <button class="btn-sm" onclick="descargarCierre('${escH(c.uid)}')">⬇ Descargar</button>
+      </td>
+    </tr>`).join('') || '<tr><td colspan="7" class="empty">No hay cierres con estos filtros.</td></tr>'
+}
+
+async function verCierreAdmin(uid) {
+  const c = await db.cierres.where('uid').equals(uid).first()
+  if (c) await mostrarCierre(c, { propio: false, admin: true })
+}
+
+async function csvDeCierre(c) {
+  const ventas = await ventasDeCierre(c)
+  const filas = [
+    ['CIERRE DEL DIA'], ['Empleado', c.empleadoNombre], ['Fecha', c.fecha], ['Hora de cierre', hhmm(c.timestamp)],
+    ['Estado', c.estado === 'reabierto' ? 'Reabierto (historial)' : 'Vigente'],
+    ['Ventas', c.cantidadVentas], ['Total vendido', Number(c.totalVentas).toFixed(2)],
+    ['Efectivo', Number(c.desglose?.cash || 0).toFixed(2)], ['Transferencias', Number(c.desglose?.transfer || 0).toFixed(2)],
+    ['Porcentaje salario', c.pctSalario ?? ''], ['Salario', Number(c.salario).toFixed(2)], [],
+    ['Hora', 'Productos', 'Metodo', 'Efectivo', 'Transferencia', 'Vuelto', 'Total', 'Estado']
+  ]
+  for (const v of ventas) filas.push([v.time, (v.items || []).map(i => i.n + ' x' + i.qty).join(' | '),
+    v.method === 'cash' ? 'Efectivo' : v.method === 'transfer' ? 'Transferencia' : 'Mixto',
+    Number(v.cashAmount ?? 0).toFixed(2), Number(v.transferAmount ?? 0).toFixed(2), Number(v.change ?? 0).toFixed(2),
+    Number(v.total).toFixed(2), v.status === 'void' ? 'Anulada' : 'Activa'])
+  return filas.map(csvFila).join('\r\n')
+}
+const descargarCsv = (txt, nombre) => download('\ufeff' + txt, nombre, 'text/csv;charset=utf-8')   // BOM: Excel respeta tildes
+
+async function descargarCierre(uid) {
+  const c = await db.cierres.where('uid').equals(uid).first()
+  if (!c) return
+  descargarCsv(await csvDeCierre(c), `cierre_${c.fecha}_${String(c.empleadoNombre).replace(/\W+/g, '_')}.csv`)
+  toast('Cierre descargado')
+}
+
+async function descargarCierresFiltrados() {
+  const lista = await filtrarCierres()
+  if (!lista.length) { toast('No hay cierres para descargar', false); return }
+  const filas = [['Fecha', 'Hora', 'Empleado', 'Ventas', 'Total vendido', 'Efectivo', 'Transferencias', 'Salario', 'Estado']]
+  for (const c of lista) filas.push([c.fecha, hhmm(c.timestamp), c.empleadoNombre, c.cantidadVentas, Number(c.totalVentas).toFixed(2),
+    Number(c.desglose?.cash || 0).toFixed(2), Number(c.desglose?.transfer || 0).toFixed(2), Number(c.salario).toFixed(2), c.estado === 'reabierto' ? 'Reabierto' : 'Vigente'])
+  descargarCsv(filas.map(csvFila).join('\r\n'), 'cierres_' + dateISO() + '.csv')
+  toast('Descargados ' + lista.length + ' cierres')
+}
 
 function calcDifference(expected) {
   const v = $('cashCount')?.value; if (!v) return
@@ -1592,6 +1694,7 @@ function renderAll() {
     if (currentPage==='audit')      renderAudit()
     if (currentPage==='empleados')  renderEmpleados()
     if (currentPage==='dispositivos') renderDispositivos()
+    if (currentPage==='cierres')    renderCierres()
   } else {
     if (currentPage==='sale')      { renderSaleCats(); renderSaleProducts(); renderTicket(); actualizarBloqueoVentas() }
     if (currentPage==='history')     renderEmployeeHistory()
@@ -1615,6 +1718,8 @@ Object.assign(window, {
   renderInventory, renderReports, renderIssues,
   openClose, calcDifference, exportClose, exportReport,
   openEmpleadoModal, saveEmpleado, toggleEmpleado, deleteEmpleado, renderEmpleados,
+  setSaleCat, renderCierres, verCierreAdmin, descargarCierre, descargarCierresFiltrados,
+  sincronizarAhora,
   openCierreDia, confirmarCierreDia, verUltimoCierre, solicitarReapertura, reabrirCierre, renderMisSalarios,
   saveSalaryPct, renderConfigSalarios,
   pinConfirmar, cambiarPinAdmin, actualizarApp, guardarConfigInicial, setupModo, reunirDispositivo, renderDispositivos, autorizarEsteDispositivo, generarCodigoUnion, revocarDispositivo,
@@ -1648,8 +1753,13 @@ Object.assign(window, {
   alNoAutorizado(() => $('reunirScreen').classList.add('open'))
   if ((await getConfig('dispositivo_estado')) === 'no_autorizado') $('reunirScreen').classList.add('open')
   alConflicto(n => toast(n + ' cambio(s) no se aplicaron: otro dispositivo ya había modificado ese producto. Se restauró la versión actual.', false))
-  alCambiarDatos(async () => { await cargarDatos(); await loadConfig(); renderConfigSalarios(); fillSelects(); renderAll() })
-  $('syncTxt')?.addEventListener('click', async () => { await reintentarFallidos(); sincronizar() })
+  alCambiarDatos(async () => {
+    await cargarDatos(); await loadConfig(); renderConfigSalarios(); fillSelects(); renderAll()
+    // llegó un cierre nuevo de otro empleado mientras la app estaba abierta: se avisa (una sola vez) si no hay nada a medias
+    if (role === 'employee' && getEmployee() && !cart.length && !document.querySelector('.modal-bg.open')) verUltimoCierre(true)
+  })
+  $('syncTxt')?.addEventListener('click', sincronizarAhora)
+  $('syncBtn')?.addEventListener('click', sincronizarAhora)
   setTimeout(() => sincronizar(), 1500)
   setInterval(() => { if (navigator.onLine) sincronizar() }, 30000)
 })()
