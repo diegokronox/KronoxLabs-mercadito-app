@@ -2,7 +2,7 @@ import './style.css'
 import { db } from './db.js'
 import { NEGOCIO, PIN_ADMIN, loginEmployee, getEmployee, logout } from './auth.js'
 import { getConfig, setConfig, fijarPinAdmin } from './db.js'
-import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, encolarConfig, encolarIncidencia, encolarIncidenciaResuelta, encolarCierreReabrir, sincronizar, iniciarDispositivo, alCambiarDatos, alConflicto, reintentarFallidos, actualizarIndicador, dispositivosApi, guardarDispositivo, estadoDispositivo, alNoAutorizado } from './sync.js'
+import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, encolarConfig, encolarIncidencia, encolarIncidenciaResuelta, encolarCierreReabrir, sincronizar, iniciarDispositivo, alCambiarDatos, alConflicto, reintentarFallidos, actualizarIndicador, dispositivosApi, guardarDispositivo, estadoDispositivo, alNoAutorizado, alAppDesactualizada, empleadoPayload } from './sync.js'
 import { hashPin, nuevoSalt } from './pin.js'
 
 const CATS = ['Alimentos','Bebidas','Lácteos','Cárnicos','Aseo','Limpieza','Dulcería','Café','Bazar']
@@ -71,7 +71,41 @@ function closeSidebar()  { $('sidebar').classList.remove('open'); $('sidebarOver
 function openModal(id)   { $(id).classList.add('open') }
 function closeModal(id)  { $(id).classList.remove('open') }
 // ── CONFIGURACIÓN INICIAL ──────────────────────────────────────────────
+// ── Acciones de administración con PIN verificado en el servidor (2B) ──
+// Reabrir un cierre, cambiar el % de salario y crear/editar/desactivar/eliminar empleados se hacen EN LÍNEA:
+// el servidor comprueba el PIN y aplica el cambio; solo entonces se refleja aquí. No van por la cola sin conexión.
+let pinResolver = null
+function pedirPinAdmin(titulo) {
+  return new Promise(res => {
+    pinResolver = res
+    $('pinConfirmTitulo').textContent = titulo || 'Confirma con tu PIN de administrador'
+    $('pinConfirmInput').value = ''
+    openModal('pinConfirmModal'); setTimeout(() => $('pinConfirmInput')?.focus(), 50)
+  })
+}
+function pinConfirmar(acepta) {
+  const v = acepta ? String($('pinConfirmInput').value).trim() : null
+  if (acepta && !/^\d{4}$/.test(v)) { toast('El PIN tiene 4 dígitos', false); return }
+  closeModal('pinConfirmModal'); $('pinConfirmInput').value = ''
+  const r = pinResolver; pinResolver = null; if (r) r(v)
+}
+async function accionAdmin(accion, dato, titulo) {
+  const est = await estadoDispositivo()
+  if (!est.token || est.rol !== 'admin') { toast('Primero autoriza este dispositivo como administrador (menú Dispositivos)', false); return false }
+  if (!navigator.onLine) { toast('Necesitas conexión a internet para esta acción', false); return false }
+  for (;;) {
+    const pin = await pedirPinAdmin(titulo)
+    if (!pin) return false
+    const r = await dispositivosApi(accion, { pin, dato })
+    if (r.ok) return true
+    if (r.error === 'pin_incorrecto') { toast(msgDisp(r), false); continue }          // vuelve a pedir el PIN
+    toast(r.error === 'rechazado' ? 'El servidor no aceptó el cambio: ' + (r.detalle || '') : msgDisp(r), false)
+    return false
+  }
+}
+
 const ERR_DISP = {
+  pin_nuevo_invalido: () => 'El PIN nuevo debe tener exactamente 4 dígitos.',
   pin_incorrecto: r => `PIN incorrecto. Te quedan ${r.intentos_restantes} intento(s).`,
   pin_bloqueado: r => `Demasiados intentos. Inténtalo de nuevo a las ${hhmm(r.hasta)}.`,
   pin_no_configurado: () => 'Este negocio aún no tiene PIN de administrador en el servidor. Pide a Kronox que lo configure.',
@@ -197,8 +231,9 @@ async function renderDispositivos() {
   const r = await dispositivosApi('listar')
   if (!r.ok) { lista.innerHTML = `<div class="empty">${escH(msgDisp(r))}</div>`; return }
   card.innerHTML += `<div class="report-row"><span>Exigir autorización en el servidor</span><span class="badge ${r.exigir ? 'ok' : 'warn'}">${r.exigir ? 'Activada' : 'Desactivada (modo de compatibilidad)'}</span></div>`
-  lista.innerHTML = r.dispositivos.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Dispositivo</th><th>Para</th><th>Último uso</th><th>Versión</th><th></th></tr></thead><tbody>` +
-    r.dispositivos.map(d => `<tr>
+  const disp = r.dispositivos || []
+  lista.innerHTML = disp.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Dispositivo</th><th>Para</th><th>Último uso</th><th>Versión</th><th></th></tr></thead><tbody>` +
+    disp.map(d => `<tr>
       <td class="td-strong">${escH(d.nombre)}${d.este ? ' <span class="badge info">este</span>' : ''}</td>
       <td>${d.rol === 'admin' ? 'Administrador' : escH(d.empleado || 'Empleado')}</td>
       <td class="td-muted">${fmtFecha(d.ultimo_uso)}</td>
@@ -215,6 +250,29 @@ async function autorizarEsteDispositivo() {
   await guardarDispositivo({ token: r.token, rol: 'admin', empleado_uid: null })
   await setConfig('pin_admin', pin); fijarPinAdmin(pin)       // el PIN local pasa a ser el del servidor
   toast('Dispositivo autorizado'); renderDispositivos(); sincronizar()
+}
+
+async function cambiarPinAdmin() {
+  const actual = String($('pinActual').value).trim(), nuevo = String($('pinNuevo').value).trim(), nuevo2 = String($('pinNuevo2').value).trim()
+  if (!/^\d{4}$/.test(actual) || !/^\d{4}$/.test(nuevo)) { toast('Los PIN tienen exactamente 4 dígitos', false); return }
+  if (nuevo !== nuevo2) { toast('El PIN nuevo no coincide en las dos casillas', false); return }
+  if (nuevo === actual) { toast('El PIN nuevo es igual al actual', false); return }
+  const r = await dispositivosApi('cambiar_pin', { pin: actual, pin_nuevo: nuevo })
+  if (!r.ok) { toast(msgDisp(r), false); return }
+  await setConfig('pin_admin', nuevo); fijarPinAdmin(nuevo)
+  for (const id of ['pinActual', 'pinNuevo', 'pinNuevo2']) $(id).value = ''
+  await registrarAudit('PIN de administrador cambiado', '')
+  toast('PIN cambiado. En otros dispositivos de administrador, escribe el PIN nuevo: se actualiza solo.')
+}
+
+async function actualizarApp() {
+  $('appVieja-msg').textContent = 'Buscando la versión nueva…'
+  try {      // borra solo el caché de archivos de la app; los datos del negocio (IndexedDB) no se tocan
+    const regs = (await navigator.serviceWorker?.getRegistrations?.()) || []
+    for (const reg of regs) await reg.unregister()
+    if (window.caches) for (const k of await caches.keys()) await caches.delete(k)
+  } catch (e) { console.warn(e) }
+  location.reload()
 }
 
 async function generarCodigoUnion() {
@@ -311,16 +369,23 @@ function updatePinDots() {
   for (let i = 0; i < 4; i++) $('pd' + i).classList.toggle('filled', i < pinBuffer.length)
 }
 
-function checkPin() {
-  if (pinBuffer === PIN_ADMIN) {
-    $('pinScreen').classList.remove('open'); activateAdmin()
-  } else {
-    $('pinError').textContent = 'PIN incorrecto. Intenta de nuevo.'
-    pinBuffer = ''; updatePinDots()
-    const box = $('pinScreen').querySelector('.pin-box')
-    box.style.animation = 'none'
-    setTimeout(() => { box.style.animation = 'shake .4s ease' }, 10)
+async function checkPin() {
+  const intento = pinBuffer
+  let valido = intento === PIN_ADMIN, msg = 'PIN incorrecto. Intenta de nuevo.'
+  if (!valido && /^\d{4}$/.test(intento) && navigator.onLine) {
+    const est = await estadoDispositivo()
+    if (est.token && est.rol === 'admin') {
+      const r = await dispositivosApi('verificar_pin', { pin: intento })
+      if (r.ok) { valido = true; await setConfig('pin_admin', intento); fijarPinAdmin(intento) }     // el PIN cambió en otro dispositivo
+      else if (r.error === 'pin_bloqueado') msg = msgDisp(r)
+    }
   }
+  if (valido) { $('pinScreen').classList.remove('open'); activateAdmin(); return }
+  $('pinError').textContent = msg
+  pinBuffer = ''; updatePinDots()
+  const box = $('pinScreen').querySelector('.pin-box')
+  box.style.animation = 'none'
+  setTimeout(() => { box.style.animation = 'shake .4s ease' }, 10)
 }
 
 function empPinKey(k) {
@@ -1192,11 +1257,11 @@ async function loadConfig() {
 async function saveSalaryPct(pct) {
   pct = Number(pct)
   if (!pct || pct <= 0 || pct > 100) { toast('Porcentaje no válido', false); return }
- const cfg = await db.config.where({ clave: 'salaryPct' }).first()
+ if (!(await accionAdmin('config_salario', { valor: pct }, 'Cambiar el porcentaje de salario'))) return
+  const cfg = await db.config.where({ clave: 'salaryPct' }).first()
   if (cfg) await db.config.update(cfg.id, { valor: pct })
   else await db.config.add({ clave: 'salaryPct', valor: pct })
   salaryPct = pct
-  await encolarConfig('salaryPct', pct)
   renderConfigSalarios()
   await registrarAudit('Configuración de salario', 'Nuevo porcentaje: ' + pct + '%')
   toast('Porcentaje actualizado: ' + pct + '%')
@@ -1391,10 +1456,10 @@ async function reabrirCierre(issueId) {
   const c = await db.cierres.where('uid').equals(i.cierre_uid).first()
   const quien = c?.empleadoNombre || i.empleadoNombre || 'el empleado'
   if (!confirm(`¿Reabrir el cierre de ${quien}${c ? ' del ' + c.fecha : ''}?\n\nPodrá volver a vender y tendrá que cerrar de nuevo. El cierre actual queda como historial.`)) return
+  if (!(await accionAdmin('reabrir_cierre', { uid: i.cierre_uid, incidencia_uid: i.uid }, 'Reabrir cierre'))) return
   if (c) { c.estado = 'reabierto'; await db.cierres.put(c) }
-  i.status = 'resolved'; i.resuelta_enviada = false; await db.incidencias.put(i)
+  i.status = 'resolved'; i.resuelta_enviada = true; await db.incidencias.put(i)      // el servidor ya resolvió la incidencia
   await registrarAudit('Cierre reabierto', `${quien}${c ? ' · ' + c.fecha : ''}`)
-  await encolarCierreReabrir(i.cierre_uid, i.uid)
   renderIssues(); renderDashboard(); toast('Cierre reabierto')
   sincronizar()
 }
@@ -1468,6 +1533,7 @@ async function saveEmpleado() {
     pin: pin || prev?.pin, pin_hash, pin_salt,
     activo: prev ? prev.activo : 1          // antes: editar SIEMPRE reactivaba al empleado
   }
+  if (!(await accionAdmin('empleado_guardar', empleadoPayload({ ...(prev || {}), ...data }), prev ? 'Guardar cambios del empleado' : 'Crear empleado'))) return
   let emp
   if (prev) {
     await db.empleados.update(prev.id, data); emp = {...prev, ...data}
@@ -1476,15 +1542,14 @@ async function saveEmpleado() {
     const nuevoId = await db.empleados.add(data); emp = {...data, id: nuevoId}
     await registrarAudit('Empleado creado', nombre); toast('Empleado creado')
   }
-  await encolarEmpleado(emp)
   closeModal('empleadoModal'); renderEmpleados()
 }
 
 async function toggleEmpleado(id) {
   const e = await db.empleados.get(id); if (!e) return
   const nuevoEstado = e.activo ? 0 : 1
+  if (!(await accionAdmin('empleado_guardar', empleadoPayload({ ...e, activo: nuevoEstado }), nuevoEstado ? 'Reactivar empleado' : 'Desactivar empleado'))) return
   await db.empleados.update(id, { activo: nuevoEstado })
-  await encolarEmpleado({ ...e, activo: nuevoEstado })
   await registrarAudit(nuevoEstado ? 'Empleado reactivado' : 'Empleado desactivado', e.nombre)
   toast(nuevoEstado ? e.nombre + ' reactivado' : e.nombre + ' desactivado')
   renderEmpleados()
@@ -1493,7 +1558,7 @@ async function toggleEmpleado(id) {
 async function deleteEmpleado(id) {
   const e = await db.empleados.get(id); if (!e) return
   if (!confirm('¿Eliminar a ' + e.nombre + '? Sus ventas y cierres históricos se conservan.')) return
-  await encolarEmpleado(e, 'eliminar')
+  if (!(await accionAdmin('empleado_eliminar', { uid: e.uid }, 'Eliminar empleado'))) return
   await db.empleados.delete(id)
   await registrarAudit('Empleado eliminado', e.nombre); toast('Empleado eliminado'); renderEmpleados()
 }
@@ -1552,7 +1617,7 @@ Object.assign(window, {
   openEmpleadoModal, saveEmpleado, toggleEmpleado, deleteEmpleado, renderEmpleados,
   openCierreDia, confirmarCierreDia, verUltimoCierre, solicitarReapertura, reabrirCierre, renderMisSalarios,
   saveSalaryPct, renderConfigSalarios,
-  guardarConfigInicial, setupModo, reunirDispositivo, renderDispositivos, autorizarEsteDispositivo, generarCodigoUnion, revocarDispositivo,
+  pinConfirmar, cambiarPinAdmin, actualizarApp, guardarConfigInicial, setupModo, reunirDispositivo, renderDispositivos, autorizarEsteDispositivo, generarCodigoUnion, revocarDispositivo,
 })
 
 ;(async () => {
@@ -1579,6 +1644,7 @@ Object.assign(window, {
 
   renderAll()
   actualizarIndicador(navigator.onLine)
+  alAppDesactualizada(min => { $('appVieja-msg').textContent = 'Esta versión de Mercaito ya no es compatible' + (min ? ' (mínima: ' + min + ')' : '') + '. Tus datos y ventas pendientes están a salvo en este dispositivo.'; $('appVieja').classList.add('open') })
   alNoAutorizado(() => $('reunirScreen').classList.add('open'))
   if ((await getConfig('dispositivo_estado')) === 'no_autorizado') $('reunirScreen').classList.add('open')
   alConflicto(n => toast(n + ' cambio(s) no se aplicaron: otro dispositivo ya había modificado ese producto. Se restauró la versión actual.', false))
