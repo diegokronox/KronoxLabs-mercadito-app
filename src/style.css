@@ -310,3 +310,9 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .sync-btn.girando svg{animation:girar 1s linear infinite}
 @keyframes girar{to{transform:rotate(360deg)}}
 @media (max-width:640px){.sync-btn{padding:8px 11px}}
+
+/* Aviso de versión nueva */
+.update-banner{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:9999;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:14px;background:#1F2937;color:#fff;font-size:14px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.update-banner button{border:0;border-radius:999px;padding:9px 18px;font-weight:800;font-size:14px;background:#22C55E;color:#fff;cursor:pointer}
+.update-banner button:disabled{opacity:.7}
+@media (min-width:700px){.update-banner{left:auto;max-width:420px}}
