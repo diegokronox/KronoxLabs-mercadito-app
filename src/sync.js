@@ -51,7 +51,7 @@ async function llamar(path, body) {
   }
   const res = await fetch(`${base}/${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Mercaitoapp': WEBHOOK_HEADER },
+    headers: { 'Content-Type': 'application/json', [HEADER_NOMBRE]: WEBHOOK_HEADER },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(TIMEOUT_MS)
   })
