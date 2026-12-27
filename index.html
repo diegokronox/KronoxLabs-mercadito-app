@@ -251,7 +251,7 @@
       <!-- 2. DATOS DE LA FACTURA -->
       <div class="form-row">
         <div class="form-group"><label class="field-label">Proveedor</label><input class="field" id="supplier" placeholder="Nombre del proveedor"></div>
-        <div class="form-group"><label class="field-label">Número de factura</label><input class="field" id="invoice" placeholder="Ej. F-001"></div>
+        <div class="form-group"><label class="field-label">Número de factura <span style="font-weight:400;color:var(--muted)">(opcional)</span></label><input class="field" id="invoice" placeholder="Ej. F-001"></div>
       </div>
       <div class="form-group"><label class="field-label">Fecha</label><input class="field" id="purchaseDate" type="date"></div>
       <div class="notice">Añade líneas. Si el producto ya existe, se suma la cantidad al stock y se actualiza el costo.</div>
@@ -312,6 +312,7 @@
       <div class="report-row"><span>Nuevo total</span><b id="editTotal">CUP 0.00</b></div>
       <div class="report-row"><span>Efectivo que corresponde</span><b id="editCashDue">CUP 0.00</b></div>
       <div class="report-row"><span>Vuelto</span><b id="editChange">CUP 0.00</b></div>
+      <div class="form-group" style="margin-top:14px"><label class="field-label">N.º de transacción (opcional)</label><input class="field" id="editTransferRef" type="text" inputmode="numeric" maxlength="40" autocomplete="off"></div>
       <div class="form-group" style="margin-top:14px"><label class="field-label">Motivo del cambio (obligatorio)</label><textarea class="field" id="editReason" rows="3" placeholder="Ej. Se cobró una unidad de más..."></textarea></div>
     </div>
     <div class="modal-foot">
@@ -690,7 +691,7 @@
               <button class="btn ghost" onclick="saveSalaryPct(5)">5%</button>
             </div>
             <div style="display:flex;gap:8px;align-items:center">
-              <input class="field" id="config-sal-input" type="number" min="0.1" max="100" step="0.1" placeholder="Ej: 4.20" style="width:120px">
+              <input class="field" id="config-sal-input" type="number" inputmode="decimal" min="0.01" max="100" step="any" placeholder="Ej: 4.5" style="width:120px">
               <button class="btn primary" onclick="saveSalaryPct(Number($('config-sal-input').value))">Guardar</button>
             </div>
             <small style="color:var(--muted);font-size:11px;display:block;margin-top:8px">Solo afecta cierres futuros. Los cierres ya registrados conservan el salario calculado en su momento.</small>
