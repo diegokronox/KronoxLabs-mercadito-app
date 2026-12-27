@@ -267,8 +267,40 @@ async function cambiarPinAdmin() {
   toast('PIN cambiado. En otros dispositivos de administrador, escribe el PIN nuevo: se actualiza solo.')
 }
 
+// ── Aviso de versión nueva ────────────────────────────────────────────────
+// Cada compilación lleva un id (vite.config.js) y publica /version.json con ese mismo id. Si el del servidor cambia, se ofrece actualizar.
+const BUILD_ID = typeof __BUILD_ID__ !== 'undefined' ? __BUILD_ID__ : 'dev'
+let avisoVersionMostrado = false
+async function revisarVersionNueva() {
+  if (avisoVersionMostrado || BUILD_ID === 'dev' || !navigator.onLine) return
+  try {
+    const r = await fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })
+    if (!r.ok) return
+    const j = await r.json()
+    if (j?.id && j.id !== BUILD_ID) mostrarAvisoVersion()
+  } catch { /* sin red: se reintenta luego */ }
+}
+function mostrarAvisoVersion() {
+  avisoVersionMostrado = true
+  const el = document.createElement('div')
+  el.className = 'update-banner'
+  el.innerHTML = '<span>🔄 Hay una versión nueva de Mercaito</span><button type="button" id="btnActualizarVersion">Actualizar</button>'
+  document.body.appendChild(el)
+  $('btnActualizarVersion').onclick = async () => {
+    $('btnActualizarVersion').disabled = true; $('btnActualizarVersion').textContent = 'Actualizando…'
+    try { await sincronizar() } catch {}          // primero se envía lo pendiente; los datos y la licencia no se tocan
+    await actualizarApp()
+  }
+}
+function vigilarVersion() {
+  setTimeout(revisarVersionNueva, 5000)
+  setInterval(revisarVersionNueva, 10 * 60 * 1000)
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') revisarVersionNueva() })
+  window.addEventListener('online', () => setTimeout(revisarVersionNueva, 2000))
+}
+
 async function actualizarApp() {
-  $('appVieja-msg').textContent = 'Buscando la versión nueva…'
+  if ($('appVieja-msg')) $('appVieja-msg').textContent = 'Buscando la versión nueva…'
   try {      // borra solo el caché de archivos de la app; los datos del negocio (IndexedDB) no se tocan
     const regs = (await navigator.serviceWorker?.getRegistrations?.()) || []
     for (const reg of regs) await reg.unregister()
@@ -637,7 +669,11 @@ function setPayMethod(m) {
     <div id="changeRow" class="change-row" style="display:none">
       <span>Vuelto</span><strong id="changeAmt">CUP 0.00</strong>
     </div>`
-  : m === 'transfer' ? ''
+  : m === 'transfer' ? `
+    <div class="form-group">
+      <label class="field-label">N.º de transacción <span style="font-weight:400;color:var(--muted)">(opcional)</span></label>
+      <input class="field" id="transferRef" type="text" inputmode="numeric" maxlength="40" autocomplete="off" placeholder="Ej. 1234567890123">
+    </div>`
   : `
     <div class="form-group">
       <label class="field-label">Parte en transferencia (CUP)</label>
@@ -649,9 +685,15 @@ function setPayMethod(m) {
     </div>
     <div id="changeRow" class="change-row" style="display:none">
       <span>Vuelto</span><strong id="changeAmt">CUP 0.00</strong>
+    </div>
+    <div class="form-group">
+      <label class="field-label">N.º de transacción <span style="font-weight:400;color:var(--muted)">(opcional)</span></label>
+      <input class="field" id="transferRef" type="text" inputmode="numeric" maxlength="40" autocomplete="off" placeholder="Ej. 1234567890123">
     </div>`
   updateChange()
 }
+
+const limpiarRef = v => String(v ?? '').replace(/[^\w-]/g, '').slice(0, 40)   // letras, números y guiones; hasta 40 caracteres
 
 // Cálculo único de pago. En mixto la transferencia puede superar el total: el vuelto sale de (transferencia + efectivo − total).
 function calcPago(total, transfer, received) {
@@ -724,6 +766,7 @@ async function checkout() {
     negocio:NEGOCIO, date:dateISO(), time:nowTime(),
     items: cart.map(x => ({...x, producto_uid: products.find(p => p.id === x.id)?.uid})), total, method,
     cashAmount:cashDue, transferAmount:transfer, received, change,
+    transferRef: payMethod === 'cash' ? '' : limpiarRef($('transferRef')?.value),
     empleadoId:     emp?.id || null,
     empleado_uid:   emp?.uid || null,
     empleadoNombre: emp?.nombre || 'Empleado',
@@ -741,6 +784,7 @@ async function checkout() {
   cart = []
   if ($('received'))       $('received').value = ''
   if ($('transferAmount')) $('transferAmount').value = '0'
+  if ($('transferRef')) $('transferRef').value = ''
   renderAll()
 }
 
@@ -751,11 +795,13 @@ function showCobroModal(sale) {
   let grid = `
     <div class="cobro-box"><div class="cobro-box-label">Total cobrado</div><div class="cobro-box-val big">${money(sale.total)}</div></div>
     <div class="cobro-box"><div class="cobro-box-label">Método</div><div class="cobro-box-val">${sale.method==='cash'?'Efectivo':sale.method==='transfer'?'Transferencia':'Mixto'}</div></div>`
-  if (sale.cashAmount > 0) grid += `
+  if (sale.cashAmount > 0 || sale.received > 0) grid += `
     <div class="cobro-box"><div class="cobro-box-label">Efectivo recibido</div><div class="cobro-box-val">${money(sale.received)}</div></div>
     <div class="cobro-box"><div class="cobro-box-label">Vuelto</div><div class="cobro-box-val" style="color:var(--green)">${money(sale.change)}</div></div>`
   if (sale.transferAmount > 0) grid += `
     <div class="cobro-box"><div class="cobro-box-label">Transferencia</div><div class="cobro-box-val" style="color:var(--blue)">${money(sale.transferAmount)}</div></div>`
+  if (sale.transferRef) grid += `
+    <div class="cobro-box" style="grid-column:1/3"><div class="cobro-box-label">N.º de transacción</div><div class="cobro-box-val" style="font-size:15px;word-break:break-all">${escH(sale.transferRef)}</div></div>`
   $('cobroGrid').innerHTML = grid
   openModal('cobroModal')
 }
@@ -882,7 +928,7 @@ function renderPurchases() {
   $('p-units').textContent     = units
   $('purchaseRows').innerHTML  = purchases.slice().reverse().map(p => `
     <tr>
-      <td class="td-muted">${p.date}</td><td class="td-strong">${p.invoice}</td><td>${p.supplier}</td>
+      <td class="td-muted">${p.date}</td><td class="td-strong">${p.invoice ? escH(p.invoice) : '<span class="td-muted">—</span>'}</td><td>${p.supplier}</td>
       <td style="font-size:12px">${p.lines.map(l => l.name + ' ×' + l.qty).join(', ')}</td>
       <td class="td-price">${money(p.total)}</td>
       <td><button class="ico-btn del" onclick="deletePurchase(${p.id})">Eliminar</button></td>
@@ -1022,8 +1068,8 @@ function renderPurchaseDraft() {
 async function savePurchase() {
   const supplier = $('supplier').value.trim()
   const invoice  = $('invoice').value.trim()
-  if (!supplier || !invoice || !draftLines.length) {
-    toast('Completa proveedor, factura y artículos', false); return
+  if (!supplier || !draftLines.length) {
+    toast('Completa proveedor y artículos', false); return
   }
   for (const l of draftLines) {
     const p = l.id
@@ -1043,7 +1089,7 @@ async function savePurchase() {
     total: draftLines.reduce((a,l) => a + l.qty * l.cost, 0)
   }
   const fId = await db.facturas.add(purchase); purchase.id = fId; purchases.push(purchase)
-  await registrarAudit('Factura registrada', invoice + ' · ' + supplier)
+  await registrarAudit('Factura registrada', (invoice || 'sin número') + ' · ' + supplier)
   await encolarFactura(purchase)
   closeModal('purchaseModal'); fillSelects(); renderAll(); toast('Factura registrada — inventario actualizado')
 }
@@ -1051,7 +1097,7 @@ async function savePurchase() {
 async function deletePurchase(id) {
   const purchase = purchases.find(x => x.id === id)
   if (!purchase) return
-  if (!confirm('¿Eliminar la factura ' + purchase.invoice + '? Se descontará el stock de los productos que entró.')) return
+  if (!confirm('¿Eliminar la factura ' + (purchase.invoice || 'sin número') + '? Se descontará el stock de los productos que entró.')) return
   for (const l of purchase.lines) {
     const p = l.id
       ? products.find(x => x.id === l.id)
@@ -1077,6 +1123,7 @@ async function openSaleEdit(id) {
   editingSaleId = id; $('editReason').value = ''
   $('editTransfer').value = Number(sale.transferAmount ?? (sale.method==='transfer' ? sale.total : 0))
   $('editReceived').value = Number(sale.received ?? sale.cashAmount ?? 0)
+  $('editTransferRef').value = sale.transferRef || ''
   $('editSaleItems').innerHTML = sale.items.map((it,i) => `
     <div class="report-row" style="align-items:center;gap:12px">
       <span style="flex:1"><b>${it.n}</b><br><small style="color:var(--muted)">Precio: ${money(it.price)}</small></span>
@@ -1137,6 +1184,7 @@ async function saveSaleEdit() {
   }
   sale.changes = sale.changes || []; sale.changes.push(changeRecord)
   sale.items = newItems; sale.total = newTotal; sale.transferAmount = transfer
+  sale.transferRef = limpiarRef($('editTransferRef').value)
   sale.cashAmount = cashDue; sale.received = received; sale.change = change; sale.method = method
   await db.ventas.put(sale)
   await encolarVentaCorregida(sale, reason)
@@ -1267,7 +1315,7 @@ async function loadConfig() {
 }
 
 async function saveSalaryPct(pct) {
-  pct = Number(pct)
+  pct = Math.round(Number(pct) * 100) / 100        // admite 4.5, 4.25…
   if (!pct || pct <= 0 || pct > 100) { toast('Porcentaje no válido', false); return }
  if (!(await accionAdmin('config_salario', { valor: pct }, 'Cambiar el porcentaje de salario'))) return
   const cfg = await db.config.where({ clave: 'salaryPct' }).first()
@@ -1550,11 +1598,11 @@ async function csvDeCierre(c) {
     ['Ventas', c.cantidadVentas], ['Total vendido', Number(c.totalVentas).toFixed(2)],
     ['Efectivo', Number(c.desglose?.cash || 0).toFixed(2)], ['Transferencias', Number(c.desglose?.transfer || 0).toFixed(2)],
     ['Porcentaje salario', c.pctSalario ?? ''], ['Salario', Number(c.salario).toFixed(2)], [],
-    ['Hora', 'Productos', 'Metodo', 'Efectivo', 'Transferencia', 'Vuelto', 'Total', 'Estado']
+    ['Hora', 'Productos', 'Metodo', 'Efectivo', 'Transferencia', 'N. transaccion', 'Vuelto', 'Total', 'Estado']
   ]
   for (const v of ventas) filas.push([v.time, (v.items || []).map(i => i.n + ' x' + i.qty).join(' | '),
     v.method === 'cash' ? 'Efectivo' : v.method === 'transfer' ? 'Transferencia' : 'Mixto',
-    Number(v.cashAmount ?? 0).toFixed(2), Number(v.transferAmount ?? 0).toFixed(2), Number(v.change ?? 0).toFixed(2),
+    Number(v.cashAmount ?? 0).toFixed(2), Number(v.transferAmount ?? 0).toFixed(2), v.transferRef || '', Number(v.change ?? 0).toFixed(2),
     Number(v.total).toFixed(2), v.status === 'void' ? 'Anulada' : 'Activa'])
   return filas.map(csvFila).join('\r\n')
 }
@@ -1763,6 +1811,7 @@ Object.assign(window, {
   $('syncBtn')?.addEventListener('click', sincronizarAhora)
   setTimeout(() => sincronizar(), 1500)
   setInterval(() => { if (navigator.onLine) sincronizar() }, 30000)
+  vigilarVersion()
 })()
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
