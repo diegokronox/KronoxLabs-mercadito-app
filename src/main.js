@@ -284,7 +284,10 @@ function mostrarAvisoVersion() {
   avisoVersionMostrado = true
   const el = document.createElement('div')
   el.className = 'update-banner'
-  el.innerHTML = '<span>🔄 Hay una versión nueva de Mercaito</span><button type="button" id="btnActualizarVersion">Actualizar</button>'
+  el.innerHTML = `
+    <div class="ub-ico"><svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.13-9.36L23 10"/></svg></div>
+    <div class="ub-txt"><strong>Nueva versión disponible</strong><span>Actualiza para usar las últimas mejoras</span></div>
+    <button type="button" id="btnActualizarVersion">Actualizar</button>`
   document.body.appendChild(el)
   $('btnActualizarVersion').onclick = async () => {
     $('btnActualizarVersion').disabled = true; $('btnActualizarVersion').textContent = 'Actualizando…'
@@ -497,6 +500,8 @@ function showPage(p) {
 function todaySales()  { return sales.filter(s => s.date === dateISO() && s.status !== 'void') }
 function sum(arr)      { return arr.reduce((a, x) => a + x.total, 0) }
 function stockBadge(p) { return p.stock === 0 ? '<span class="badge bad">Agotado</span>' : p.stock <= 5 ? '<span class="badge warn">Stock bajo</span>' : '<span class="badge ok">Disponible</span>' }
+// Número de transacción bajo el método de pago (solo si la venta lo tiene)
+const refTx = s => s.transferRef ? `<div class="ref-tx" title="N.º de transacción">${escH(s.transferRef)}</div>` : ''
 function methodBadge(m){ return m==='cash'?'<span class="badge ok">Efectivo</span>':m==='transfer'?'<span class="badge info">Transferencia</span>':'<span class="badge purple">Mixto</span>' }
 
 async function renderDashboard() {
@@ -532,7 +537,7 @@ async function renderDashboard() {
       <tr>
         <td class="td-muted">${s.time}</td>
         <td>${s.items.map(i => i.n + (i.qty>1?' ×'+i.qty:'')).join(', ')}</td>
-        <td>${methodBadge(s.method)}</td>
+        <td>${methodBadge(s.method)}${refTx(s)}</td>
         <td class="td-green">${money(s.total)}</td>
       </tr>`).join('')
     : '<tr><td colspan="4" class="empty">Sin ventas hoy.</td></tr>'
@@ -672,7 +677,7 @@ function setPayMethod(m) {
   : m === 'transfer' ? `
     <div class="form-group">
       <label class="field-label">N.º de transacción <span style="font-weight:400;color:var(--muted)">(opcional)</span></label>
-      <input class="field" id="transferRef" type="text" inputmode="numeric" maxlength="40" autocomplete="off" placeholder="Ej. 1234567890123">
+      <input class="field" id="transferRef" type="text" inputmode="text" autocapitalize="characters" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Números y letras, ej. 1234567890123 o AB12CD34">
     </div>`
   : `
     <div class="form-group">
@@ -693,7 +698,7 @@ function setPayMethod(m) {
   updateChange()
 }
 
-const limpiarRef = v => String(v ?? '').replace(/[^\w-]/g, '').slice(0, 40)   // letras, números y guiones; hasta 40 caracteres
+const limpiarRef = v => String(v ?? '').replace(/[^A-Za-z0-9._\/-]/g, '').slice(0, 40)   // letras, números y guiones; hasta 40 caracteres
 
 // Cálculo único de pago. En mixto la transferencia puede superar el total: el vuelto sale de (transferencia + efectivo − total).
 function calcPago(total, transfer, received) {
@@ -818,7 +823,7 @@ function renderEmployeeHistory() {
       <td class="td-muted">${s.time}</td>
       <td>${s.employee || '—'}</td>
       <td style="font-size:12px">${s.items.map(i => i.n + ' ×' + i.qty).join(', ')}</td>
-      <td>${methodBadge(s.method)}</td>
+      <td>${methodBadge(s.method)}${refTx(s)}</td>
       <td class="td-green">${money(s.total)}</td>
       <td>${s.status==='void'
         ? '<span class="badge bad">Anulada</span>'
@@ -1250,7 +1255,7 @@ async function renderReports() {
     <tr>
       <td>${s.date}</td><td>${s.time}</td>
       <td>${s.items.map(i => i.n + ' x' + i.qty).join(', ')}</td>
-      <td>${s.method==='mixed'?'Mixto':s.method==='cash'?'Efectivo':'Transferencia'}</td>
+      <td>${s.method==='mixed'?'Mixto':s.method==='cash'?'Efectivo':'Transferencia'}${refTx(s)}</td>
       <td class="td-strong">${money(s.total)}</td>
     </tr>`).join('') || '<tr><td colspan="5" class="empty">Sin operaciones.</td></tr>'
   const cierres = (await db.cierres.where({ negocio: NEGOCIO }).toArray()).filter(c => c.estado !== 'reabierto')
@@ -1305,7 +1310,7 @@ function download(content, name, type) {
 function exportReport() {
   const ss   = periodSales()
   const rows = ['Fecha,Hora,Productos,Método,Total', ...ss.map(s =>
-    [s.date,s.time,'"'+s.items.map(i=>i.n+' x'+i.qty).join('; ')+'"',s.method,s.total].join(','))]
+    [s.date,s.time,'"'+s.items.map(i=>i.n+' x'+i.qty).join('; ')+'"',s.method,s.total,s.transferRef||''].join(','))]
   download(rows.join('\n'), 'reporte_ventas.csv', 'text/csv'); toast('Reporte exportado')
 }
 
@@ -1313,6 +1318,10 @@ async function loadConfig() {
   const cfg = await db.config.where({ clave: 'salaryPct' }).first()
   if (cfg) salaryPct = cfg.valor
 }
+
+const leerPct = v => Number(String(v ?? '').trim().replace(',', '.'))   // acepta 4.5 y 4,5
+
+function guardarPctManual() { return saveSalaryPct(leerPct(document.getElementById('config-sal-input').value)) }
 
 async function saveSalaryPct(pct) {
   pct = Math.round(Number(pct) * 100) / 100        // admite 4.5, 4.25…
@@ -1331,10 +1340,11 @@ function renderConfigSalarios() {
   const el = $('config-sal-pct'); if (!el) return
   el.textContent = salaryPct + '%'
   const input = $('config-sal-input'); if (input) input.value = salaryPct
+  document.querySelectorAll('[data-pct]').forEach(b => b.classList.toggle('pct-on', Number(b.dataset.pct) === Number(salaryPct)))
 }
 
 function calcSalary(total) {
-  return Math.round(total * (salaryPct / 100))
+  return Math.round(total * salaryPct) / 100        // al centavo: con 4.5% no se pierde la fracción
 }
 
 // ── Cierre del día (opción B) ─────────────────────────────────────────────
@@ -1770,7 +1780,7 @@ Object.assign(window, {
   setSaleCat, renderCierres, verCierreAdmin, descargarCierre, descargarCierresFiltrados,
   sincronizarAhora,
   openCierreDia, confirmarCierreDia, verUltimoCierre, solicitarReapertura, reabrirCierre, renderMisSalarios,
-  saveSalaryPct, renderConfigSalarios,
+  saveSalaryPct, guardarPctManual, renderConfigSalarios,
   pinConfirmar, cambiarPinAdmin, actualizarApp, guardarConfigInicial, setupModo, reunirDispositivo, renderDispositivos, autorizarEsteDispositivo, generarCodigoUnion, revocarDispositivo,
 })
 
