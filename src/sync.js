@@ -112,6 +112,11 @@ function payloadFactura(p, extra = {}) {
   }
 }
 
+// El servidor exige un número de factura. Si el usuario no lo escribió, se envía uno interno único (SN-xxxxxxxx)
+// y al bajar se vuelve a mostrar vacío. Se aplica al ENVIAR, así también arregla lo que ya estaba en la cola.
+const SIN_NUMERO = /^SN-[0-9A-F]{8}$/
+const numeroInterno = uid => 'SN-' + String(uid || crypto.randomUUID()).replace(/-/g, '').slice(0, 8).toUpperCase()
+
 function nuevoItem(negocio, tipo, dato, accion = 'guardar') {
   return {
     op_id: crypto.randomUUID(), negocio, tipo, accion, fmt: 2,
@@ -462,6 +467,7 @@ async function subirPendientes(negocio_id) {
         const e = await db.empleados.get(dato.empleadoId)
         if (e?.uid) dato.empleado_uid = e.uid
       }
+      if (it.tipo === 'factura' && !String(dato.invoice || '').trim()) dato.invoice = numeroInterno(dato.uid)
       lote.push({ it, op: { op_id: it.op_id, tipo: it.tipo, accion: it.accion || 'guardar', dato, app_ver: APP_VERSION } })
     }
     if (!lote.length) continue
@@ -774,13 +780,14 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
     for (const r of j.facturas || []) {
       if (protegidos.has(r.uid)) continue
       let local = await db.facturas.where('uid').equals(r.uid).first()
-      if (!local && r.invoice) local = await db.facturas.where('negocio').equals(negocio_id).filter(f => f.invoice === r.invoice).first()   // sin número no se puede emparejar por número
+      const invRemota = SIN_NUMERO.test(String(r.invoice || '')) ? '' : (r.invoice || '')
+      if (!local && invRemota) local = await db.facturas.where('negocio').equals(negocio_id).filter(f => f.invoice === invRemota).first()   // sin número no se puede emparejar por número
       if (r.deleted_at) {
         if (local) { await db.facturas.delete(local.id); n++ }
         continue
       }
       const factura = {
-        negocio: negocio_id, uid: r.uid, date: r.fecha, supplier: limpiar(r.supplier), invoice: limpiar(r.invoice || ''),
+        negocio: negocio_id, uid: r.uid, date: r.fecha, supplier: limpiar(r.supplier), invoice: limpiar(invRemota),
         total: Number(r.total),
         lines: (r.lines || []).map(l => {
           const p = prodPorUid.get(l.producto_uid)
