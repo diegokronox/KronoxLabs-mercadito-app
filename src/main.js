@@ -952,6 +952,17 @@ function openPurchase() {
   fillSelects(); renderPurchaseDraft(); openModal('purchaseModal')
 }
 
+// Al elegir un producto que ya existe se cargan su costo y su precio actuales: el precio solo cambia si TÚ lo cambias.
+function onPurchaseProductChange() {
+  const p = products.find(x => x.id === Number($('purchaseProduct').value))
+  if (!p) return
+  $('newPurchaseProduct').value = ''
+  $('purchaseCost').value = p.cost ?? ''
+  const pp = $('purchasePrice')
+  pp.disabled = false; pp.placeholder = 'Precio de venta'; pp.value = p.price ?? ''
+  if (p.cat && $('purchaseCategory')) $('purchaseCategory').value = p.cat
+}
+
 function setGlobalMargin(pct) {
   pct = parseFloat(String(pct).replace(',', '.'))
   if (!pct || pct <= 0) { toast('Porcentaje no válido', false); return }
@@ -960,11 +971,11 @@ function setGlobalMargin(pct) {
   if ($('globalMarginInput')) $('globalMarginInput').value = pct
   // Recalcular precio sugerido si hay costo escrito
   const cost = Number($('purchaseCost')?.value || 0)
-  if (cost > 0 && $('purchasePrice')) {
+  if (cost > 0 && $('purchasePrice') && !$('purchaseProduct')?.value) {      // con producto existente no se pisa su precio
     $('purchasePrice').value = (cost * (1 + pct / 100)).toFixed(2)
   }
   // Recalcular precios de todas las líneas del borrador
-  draftLines = draftLines.map(l => ({
+  draftLines = draftLines.map(l => l.keepPrice ? l : ({      // los productos existentes con su precio actual no se tocan
     ...l,
     margin: pct,
     price: Number((l.cost * (1 + pct / 100)).toFixed(2))
@@ -976,6 +987,7 @@ if (pp) { pp.disabled = false; pp.placeholder = 'Precio de venta' }
 }
 
 function suggestPurchasePrice() {
+  if ($('purchaseProduct')?.value) return          // producto existente: se conserva su precio actual
   const c = Number($('purchaseCost').value || 0)
   if (c > 0 && $('purchasePrice')) {
     $('purchasePrice').value = (c * (1 + globalMargin / 100)).toFixed(2)
@@ -991,6 +1003,7 @@ function updateDraftLineMargin(index, pct) {
   pct = Number(pct)
   if (!pct || pct <= 0) return
   if (draftLines[index]) {
+    draftLines[index].keepPrice = false
     draftLines[index].margin = pct
     draftLines[index].price  = Number((draftLines[index].cost * (1 + pct / 100)).toFixed(2))
     // Actualizar el campo de precio en el DOM sin re-renderizar todo
@@ -1001,6 +1014,7 @@ function updateDraftLineMargin(index, pct) {
 
 function updateDraftLinePrice(index, newPrice) {
   if (draftLines[index]) {
+    draftLines[index].keepPrice = false
     draftLines[index].price = Number(newPrice) || 0
     // Recalcular el margen implícito para mostrarlo
     const cost = draftLines[index].cost
@@ -1014,24 +1028,26 @@ function updateDraftLinePrice(index, newPrice) {
 
 function addPurchaseLine() {
   const id      = Number($('purchaseProduct').value)
-  const p       = products.find(x => x.id === id)
   const newName = $('newPurchaseProduct').value.trim()
+  // un nombre nuevo que ya existe es ese mismo producto: se trata como existente (conserva su precio)
+  const p       = products.find(x => x.id === id) || (newName ? products.find(x => x.n.toLowerCase() === newName.toLowerCase()) : null)
   const qty     = Number($('purchaseQty').value)
   const cost    = Number($('purchaseCost').value)
-  const price   = $('purchasePrice').value === ''
-    ? Number((cost * (1 + globalMargin / 100)).toFixed(2))
-    : Number($('purchasePrice').value)
+  const price   = $('purchasePrice').value !== ''
+    ? Number($('purchasePrice').value)
+    : (p ? Number(p.price) : Number((cost * (1 + globalMargin / 100)).toFixed(2)))
   if ((!p && !newName) || qty <= 0 || $('purchaseCost').value === '' || cost < 0 || price < 0) {
     toast('Completa producto, cantidad y costo', false); return
   }
   draftLines.push({
-    id: id || null,
+    id: p?.id || null,
     name: p?.n || newName,
     cat: p?.cat || $('purchaseCategory').value || 'Alimentos',
     qty, cost, price,
-    margin: globalMargin
+    margin: p && cost > 0 ? Number(((price / cost - 1) * 100).toFixed(1)) : globalMargin,
+    keepPrice: !!p && price === Number(p.price)      // existente y sin tocar el precio
   })
-  $('newPurchaseProduct').value = ''; $('purchaseQty').value = 1
+  $('purchaseProduct').value = ''; $('newPurchaseProduct').value = ''; $('purchaseQty').value = 1
   $('purchaseCost').value = ''; $('purchasePrice').value = ''
   renderPurchaseDraft()
 }
@@ -1049,7 +1065,7 @@ function renderPurchaseDraft() {
         <button class="ico-btn del" onclick="removeDraftLine(${i})">Quitar</button>
       </div>
       <div style="font-size:12px;color:var(--muted);margin-bottom:8px">
-        ${l.qty} unid. · Costo: ${money(l.cost)} · Subtotal costo: ${money(l.qty * l.cost)}
+        ${l.qty} unid. · Costo: ${money(l.cost)} · Subtotal costo: ${money(l.qty * l.cost)}${l.keepPrice ? ' · <span style="color:var(--green);font-weight:600">Precio actual conservado</span>' : ''}
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <div style="display:flex;align-items:center;gap:4px">
@@ -1773,7 +1789,7 @@ Object.assign(window, {
   openSaleEdit, updateEditSaleTotals, saveSaleEdit, showSaleChange,
   submitIssue, resolveIssue,
   openPurchase, addPurchaseLine, suggestPurchasePrice, savePurchase, deletePurchase,
-  setGlobalMargin, removeDraftLine, updateDraftLineMargin, updateDraftLinePrice,
+  setGlobalMargin, onPurchaseProductChange, removeDraftLine, updateDraftLineMargin, updateDraftLinePrice,
   renderInventory, renderReports, renderIssues,
   openClose, calcDifference, exportClose, exportReport,
   openEmpleadoModal, saveEmpleado, toggleEmpleado, deleteEmpleado, renderEmpleados,
