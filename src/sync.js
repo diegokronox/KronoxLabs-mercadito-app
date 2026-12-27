@@ -95,6 +95,7 @@ async function payloadVenta(s, extra = {}) {
   return {
     uid: s.uid, date: s.date, ts: tsDeVenta(s), total: s.total, method: s.method,
     cashAmount: s.cashAmount, transferAmount: s.transferAmount, received: s.received, change: s.change,
+    transferRef: s.transferRef || null,
     empleado_uid: await empleadoUidDe(s),
     items: (s.items || []).map(it => ({
       producto_uid: it.producto_uid, n: it.n, price: it.price, cost: it.cost || 0, qty: it.qty })),
@@ -104,7 +105,7 @@ async function payloadVenta(s, extra = {}) {
 
 function payloadFactura(p, extra = {}) {
   return {
-    uid: p.uid, invoice: p.invoice, supplier: p.supplier, date: p.date, total: p.total,
+    uid: p.uid, invoice: p.invoice || '', supplier: p.supplier, date: p.date, total: p.total,
     lines: (p.lines || []).map(l => ({
       producto_uid: l.producto_uid, name: l.name, cat: l.cat || 'Alimentos', qty: l.qty, cost: l.cost, price: l.price })),
     ...extra
@@ -752,7 +753,8 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
         received: Number(r.efectivo_recibido || 0), change: Number(r.vuelto || 0),
         empleadoId: emp?.id ?? null, empleado_uid: r.empleado_uid || null,
         empleadoNombre: quien, employee: quien,
-        status: r.estado === 'anulada' ? 'void' : 'active'
+        status: r.estado === 'anulada' ? 'void' : 'active',
+        ...(r.referencia_transferencia != null ? { transferRef: String(r.referencia_transferencia) } : {})
       }
       const cambios = (r.correcciones || []).map(c => ({
         date: fechaHora(c.fecha), employee: limpiar(c.empleado) || 'Empleado', reason: limpiar(c.motivo),
@@ -772,13 +774,13 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
     for (const r of j.facturas || []) {
       if (protegidos.has(r.uid)) continue
       let local = await db.facturas.where('uid').equals(r.uid).first()
-      if (!local) local = await db.facturas.where('negocio').equals(negocio_id).filter(f => f.invoice === r.invoice).first()
+      if (!local && r.invoice) local = await db.facturas.where('negocio').equals(negocio_id).filter(f => f.invoice === r.invoice).first()   // sin número no se puede emparejar por número
       if (r.deleted_at) {
         if (local) { await db.facturas.delete(local.id); n++ }
         continue
       }
       const factura = {
-        negocio: negocio_id, uid: r.uid, date: r.fecha, supplier: limpiar(r.supplier), invoice: limpiar(r.invoice),
+        negocio: negocio_id, uid: r.uid, date: r.fecha, supplier: limpiar(r.supplier), invoice: limpiar(r.invoice || ''),
         total: Number(r.total),
         lines: (r.lines || []).map(l => {
           const p = prodPorUid.get(l.producto_uid)
