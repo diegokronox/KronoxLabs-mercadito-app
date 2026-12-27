@@ -312,7 +312,19 @@ button:disabled{opacity:.5;cursor:not-allowed}
 @media (max-width:640px){.sync-btn{padding:8px 11px}}
 
 /* Aviso de versión nueva */
-.update-banner{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:9999;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:14px;background:#1F2937;color:#fff;font-size:14px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.35)}
-.update-banner button{border:0;border-radius:999px;padding:9px 18px;font-weight:800;font-size:14px;background:#22C55E;color:#fff;cursor:pointer}
-.update-banner button:disabled{opacity:.7}
-@media (min-width:700px){.update-banner{left:auto;max-width:420px}}
+.update-banner{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:9999;display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:var(--rl);background:var(--sidebar);border:1px solid var(--sidebar3);box-shadow:0 12px 32px rgba(15,22,35,.45),0 0 0 1px rgba(79,70,229,.18);animation:ub-in .35s cubic-bezier(.2,.8,.2,1)}
+.update-banner .ub-ico{width:38px;height:38px;border-radius:10px;background:#1E1A35;display:grid;place-items:center;flex-shrink:0}
+.update-banner .ub-ico svg{width:19px;height:19px;fill:none;stroke:#818CF8;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.update-banner .ub-txt{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.3}
+.update-banner .ub-txt strong{color:#fff;font-size:14px;font-weight:600}
+.update-banner .ub-txt span{color:#8896A8;font-size:12px}
+.update-banner button{border:0;border-radius:var(--r);padding:9px 18px;font-weight:600;font-size:13px;background:var(--accent);color:#fff;cursor:pointer;flex-shrink:0;transition:background .15s}
+.update-banner button:hover{background:var(--accenthover)}
+.update-banner button:disabled{opacity:.65;cursor:default}
+@keyframes ub-in{from{transform:translateY(24px);opacity:0}to{transform:none;opacity:1}}
+@media (min-width:700px){.update-banner{left:auto;right:20px;max-width:400px}}
+
+/* N.º de transacción en los listados de ventas */
+.ref-tx{margin-top:3px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;font-weight:600;letter-spacing:.2px;color:var(--blue);background:var(--bluebg);border:1px solid var(--blueborder);border-radius:6px;padding:1px 6px;display:inline-block;max-width:190px;word-break:break-all;line-height:1.5}
+
+.btn.pct-on{background:var(--accentbg);border-color:var(--accent);color:var(--accent)}
