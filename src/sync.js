@@ -49,7 +49,7 @@ async function llamar(path, body) {
     const t = await getConfig('device_token')
     body = { ...body, app_ver: APP_VERSION, ...(t ? { token: t } : {}) }      // la versión permite al servidor pedir una app más nueva
   }
-  const res = await fetch(`${base}/${path}`, {
+  const res = await fetch(`${base}/${path}${SUFIJO_FLUJO}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [HEADER_NOMBRE]: WEBHOOK_HEADER },
     body: JSON.stringify(body),
