@@ -146,7 +146,7 @@ async function guardarConfigInicial() {
 
   $('setup-error').textContent = 'Verificando licencia...'
   try {
-    const res = await fetch('https://development.kronoxlabs.xyz/webhook/verificar-licencia', {
+      const res = await fetch(URL_BASE + '/verificar-licencia' + SUFIJO_FLUJO, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Mercaitoapp': 'Mercaitoapp@hsd2026899654123' },
       body: JSON.stringify({ negocio_id }),
