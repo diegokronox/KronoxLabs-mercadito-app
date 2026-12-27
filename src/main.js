@@ -148,7 +148,7 @@ async function guardarConfigInicial() {
   try {
       const res = await fetch(URL_BASE + '/verificar-licencia' + SUFIJO_FLUJO, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Mercaitoapp': 'Mercaitoapp@hsd2026899654123' },
+      headers: { 'Content-Type': 'application/json', [HEADER_NOMBRE]: HEADER_VALOR },
       body: JSON.stringify({ negocio_id }),
       signal: AbortSignal.timeout(8000)
     })
