@@ -312,7 +312,7 @@
       <div class="report-row"><span>Nuevo total</span><b id="editTotal">CUP 0.00</b></div>
       <div class="report-row"><span>Efectivo que corresponde</span><b id="editCashDue">CUP 0.00</b></div>
       <div class="report-row"><span>Vuelto</span><b id="editChange">CUP 0.00</b></div>
-      <div class="form-group" style="margin-top:14px"><label class="field-label">N.º de transacción (opcional)</label><input class="field" id="editTransferRef" type="text" inputmode="numeric" maxlength="40" autocomplete="off"></div>
+      <div class="form-group" style="margin-top:14px"><label class="field-label">N.º de transacción (opcional)</label><input class="field" id="editTransferRef" type="text" inputmode="text" autocapitalize="characters" maxlength="40" autocomplete="off" spellcheck="false"></div>
       <div class="form-group" style="margin-top:14px"><label class="field-label">Motivo del cambio (obligatorio)</label><textarea class="field" id="editReason" rows="3" placeholder="Ej. Se cobró una unidad de más..."></textarea></div>
     </div>
     <div class="modal-foot">
@@ -684,15 +684,17 @@
               <span>Porcentaje activo</span>
               <strong id="config-sal-pct" style="font-size:20px;color:var(--accent)">4%</strong>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-              <button class="btn ghost" onclick="saveSalaryPct(2)">2%</button>
-              <button class="btn ghost" onclick="saveSalaryPct(3)">3%</button>
-              <button class="btn ghost" onclick="saveSalaryPct(4)">4%</button>
-              <button class="btn ghost" onclick="saveSalaryPct(5)">5%</button>
+            <label class="field-label">Nuevo porcentaje <span style="font-weight:400;color:var(--muted)">(admite decimales, ej. 4.5 o 5.3)</span></label>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px">
+              <input class="field" id="config-sal-input" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej: 4.5" style="width:120px">
+              <button class="btn primary" onclick="guardarPctManual()">Guardar</button>
             </div>
-            <div style="display:flex;gap:8px;align-items:center">
-              <input class="field" id="config-sal-input" type="number" inputmode="decimal" min="0.01" max="100" step="any" placeholder="Ej: 4.5" style="width:120px">
-              <button class="btn primary" onclick="saveSalaryPct(Number($('config-sal-input').value))">Guardar</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+              <button class="btn ghost" data-pct="2" onclick="saveSalaryPct(2)">2%</button>
+              <button class="btn ghost" data-pct="3" onclick="saveSalaryPct(3)">3%</button>
+              <button class="btn ghost" data-pct="4" onclick="saveSalaryPct(4)">4%</button>
+              <button class="btn ghost" data-pct="4.5" onclick="saveSalaryPct(4.5)">4.5%</button>
+              <button class="btn ghost" data-pct="5" onclick="saveSalaryPct(5)">5%</button>
             </div>
             <small style="color:var(--muted);font-size:11px;display:block;margin-top:8px">Solo afecta cierres futuros. Los cierres ya registrados conservan el salario calculado en su momento.</small>
           </div>
