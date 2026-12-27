@@ -2,8 +2,9 @@ import { db, getConfig, setConfig, fijarNegocio, fijarPinAdmin } from './db.js'
 import { hashPin, nuevoSalt } from './pin.js'
 
 // ── Ajustes ─────────────────────────────────────────────────────────────
-const WEBHOOK_HEADER   = 'Mercaitoapp@hsd2026899654123'   // fase 2: token por dispositivo
-const URL_BASE_DEFECTO = 'https://development.kronoxlabs.xyz/webhook'
+import { URL_BASE, SUFIJO_FLUJO, HEADER_NOMBRE, HEADER_VALOR } from './entorno.js'
+const WEBHOOK_HEADER   = HEADER_VALOR
+const URL_BASE_DEFECTO = URL_BASE
 const TIMEOUT_MS       = 20000
 const TAM_LOTE         = 50
 const MAX_INTENTOS     = 25      // respuestas de error del servidor antes de dar la operación por fallida
