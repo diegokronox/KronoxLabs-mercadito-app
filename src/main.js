@@ -167,7 +167,7 @@ async function guardarConfigInicial() {
     await setConfig('negocio_id', negocio_id)
     await setConfig('pin_admin', pinLocal)
     await setConfig('negocio_nombre', nombre || data.nombre)
-    await setConfig('webhook_url', 'https://development.kronoxlabs.xyz/webhook')
+    await setConfig('webhook_url', URL_BASE)
     await setConfig('licencia_verificado_at', new Date().toISOString())
     await setConfig('licencia_fecha_vencimiento', data.fecha_vencimiento)
     await setConfig('sync_cursor', 0)
