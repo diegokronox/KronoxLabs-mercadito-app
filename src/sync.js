@@ -2,8 +2,9 @@ import { db, getConfig, setConfig, fijarNegocio, fijarPinAdmin } from './db.js'
 import { hashPin, nuevoSalt } from './pin.js'
 
 // ── Ajustes ─────────────────────────────────────────────────────────────
-const WEBHOOK_HEADER   = 'Mercaitoapp@hsd2026899654123'   // fase 2: token por dispositivo
-const URL_BASE_DEFECTO = 'https://development.kronoxlabs.xyz/webhook'
+import { URL_BASE, SUFIJO_FLUJO, HEADER_NOMBRE, HEADER_VALOR } from './entorno.js'
+const WEBHOOK_HEADER   = HEADER_VALOR
+const URL_BASE_DEFECTO = URL_BASE
 const TIMEOUT_MS       = 20000
 const TAM_LOTE         = 50
 const MAX_INTENTOS     = 25      // respuestas de error del servidor antes de dar la operación por fallida
@@ -48,9 +49,9 @@ async function llamar(path, body) {
     const t = await getConfig('device_token')
     body = { ...body, app_ver: APP_VERSION, ...(t ? { token: t } : {}) }      // la versión permite al servidor pedir una app más nueva
   }
-  const res = await fetch(`${base}/${path}`, {
+  const res = await fetch(`${base}/${path}${SUFIJO_FLUJO}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Mercaitoapp': WEBHOOK_HEADER },
+    headers: { 'Content-Type': 'application/json', [HEADER_NOMBRE]: WEBHOOK_HEADER },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(TIMEOUT_MS)
   })
@@ -94,6 +95,7 @@ async function payloadVenta(s, extra = {}) {
   return {
     uid: s.uid, date: s.date, ts: tsDeVenta(s), total: s.total, method: s.method,
     cashAmount: s.cashAmount, transferAmount: s.transferAmount, received: s.received, change: s.change,
+    transferRef: s.transferRef || null,
     empleado_uid: await empleadoUidDe(s),
     items: (s.items || []).map(it => ({
       producto_uid: it.producto_uid, n: it.n, price: it.price, cost: it.cost || 0, qty: it.qty })),
@@ -103,12 +105,17 @@ async function payloadVenta(s, extra = {}) {
 
 function payloadFactura(p, extra = {}) {
   return {
-    uid: p.uid, invoice: p.invoice, supplier: p.supplier, date: p.date, total: p.total,
+    uid: p.uid, invoice: p.invoice || '', supplier: p.supplier, date: p.date, total: p.total,
     lines: (p.lines || []).map(l => ({
       producto_uid: l.producto_uid, name: l.name, cat: l.cat || 'Alimentos', qty: l.qty, cost: l.cost, price: l.price })),
     ...extra
   }
 }
+
+// El servidor exige un número de factura. Si el usuario no lo escribió, se envía uno interno único (SN-xxxxxxxx)
+// y al bajar se vuelve a mostrar vacío. Se aplica al ENVIAR, así también arregla lo que ya estaba en la cola.
+const SIN_NUMERO = /^SN-[0-9A-F]{8}$/
+const numeroInterno = uid => 'SN-' + String(uid || crypto.randomUUID()).replace(/-/g, '').slice(0, 8).toUpperCase()
 
 function nuevoItem(negocio, tipo, dato, accion = 'guardar') {
   return {
@@ -460,6 +467,7 @@ async function subirPendientes(negocio_id) {
         const e = await db.empleados.get(dato.empleadoId)
         if (e?.uid) dato.empleado_uid = e.uid
       }
+      if (it.tipo === 'factura' && !String(dato.invoice || '').trim()) dato.invoice = numeroInterno(dato.uid)
       lote.push({ it, op: { op_id: it.op_id, tipo: it.tipo, accion: it.accion || 'guardar', dato, app_ver: APP_VERSION } })
     }
     if (!lote.length) continue
@@ -751,7 +759,8 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
         received: Number(r.efectivo_recibido || 0), change: Number(r.vuelto || 0),
         empleadoId: emp?.id ?? null, empleado_uid: r.empleado_uid || null,
         empleadoNombre: quien, employee: quien,
-        status: r.estado === 'anulada' ? 'void' : 'active'
+        status: r.estado === 'anulada' ? 'void' : 'active',
+        ...(r.referencia_transferencia != null ? { transferRef: String(r.referencia_transferencia) } : {})
       }
       const cambios = (r.correcciones || []).map(c => ({
         date: fechaHora(c.fecha), employee: limpiar(c.empleado) || 'Empleado', reason: limpiar(c.motivo),
@@ -771,13 +780,14 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
     for (const r of j.facturas || []) {
       if (protegidos.has(r.uid)) continue
       let local = await db.facturas.where('uid').equals(r.uid).first()
-      if (!local) local = await db.facturas.where('negocio').equals(negocio_id).filter(f => f.invoice === r.invoice).first()
+      const invRemota = SIN_NUMERO.test(String(r.invoice || '')) ? '' : (r.invoice || '')
+      if (!local && invRemota) local = await db.facturas.where('negocio').equals(negocio_id).filter(f => f.invoice === invRemota).first()   // sin número no se puede emparejar por número
       if (r.deleted_at) {
         if (local) { await db.facturas.delete(local.id); n++ }
         continue
       }
       const factura = {
-        negocio: negocio_id, uid: r.uid, date: r.fecha, supplier: limpiar(r.supplier), invoice: limpiar(r.invoice),
+        negocio: negocio_id, uid: r.uid, date: r.fecha, supplier: limpiar(r.supplier), invoice: limpiar(invRemota),
         total: Number(r.total),
         lines: (r.lines || []).map(l => {
           const p = prodPorUid.get(l.producto_uid)

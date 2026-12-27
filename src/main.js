@@ -4,6 +4,7 @@ import { NEGOCIO, PIN_ADMIN, loginEmployee, getEmployee, logout } from './auth.j
 import { getConfig, setConfig, fijarPinAdmin } from './db.js'
 import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, encolarConfig, encolarIncidencia, encolarIncidenciaResuelta, encolarCierreReabrir, sincronizar, iniciarDispositivo, alCambiarDatos, alConflicto, reintentarFallidos, actualizarIndicador, dispositivosApi, guardarDispositivo, estadoDispositivo, alNoAutorizado, alAppDesactualizada, empleadoPayload } from './sync.js'
 import { hashPin, nuevoSalt } from './pin.js'
+import { URL_BASE, SUFIJO_FLUJO, HEADER_NOMBRE, HEADER_VALOR } from './entorno.js'
 
 const CATS = ['Alimentos','Bebidas','Lácteos','Cárnicos','Aseo','Limpieza','Dulcería','Café','Bazar']
 
@@ -145,9 +146,9 @@ async function guardarConfigInicial() {
 
   $('setup-error').textContent = 'Verificando licencia...'
   try {
-    const res = await fetch('https://development.kronoxlabs.xyz/webhook/verificar-licencia', {
+      const res = await fetch(URL_BASE + '/verificar-licencia' + SUFIJO_FLUJO, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Mercaitoapp': 'Mercaitoapp@hsd2026899654123' },
+      headers: { 'Content-Type': 'application/json', [HEADER_NOMBRE]: HEADER_VALOR },
       body: JSON.stringify({ negocio_id }),
       signal: AbortSignal.timeout(8000)
     })
@@ -166,7 +167,7 @@ async function guardarConfigInicial() {
     await setConfig('negocio_id', negocio_id)
     await setConfig('pin_admin', pinLocal)
     await setConfig('negocio_nombre', nombre || data.nombre)
-    await setConfig('webhook_url', 'https://development.kronoxlabs.xyz/webhook')
+    await setConfig('webhook_url', URL_BASE)
     await setConfig('licencia_verificado_at', new Date().toISOString())
     await setConfig('licencia_fecha_vencimiento', data.fecha_vencimiento)
     await setConfig('sync_cursor', 0)
@@ -266,8 +267,43 @@ async function cambiarPinAdmin() {
   toast('PIN cambiado. En otros dispositivos de administrador, escribe el PIN nuevo: se actualiza solo.')
 }
 
+// ── Aviso de versión nueva ────────────────────────────────────────────────
+// Cada compilación lleva un id (vite.config.js) y publica /version.json con ese mismo id. Si el del servidor cambia, se ofrece actualizar.
+const BUILD_ID = typeof __BUILD_ID__ !== 'undefined' ? __BUILD_ID__ : 'dev'
+let avisoVersionMostrado = false
+async function revisarVersionNueva() {
+  if (avisoVersionMostrado || BUILD_ID === 'dev' || !navigator.onLine) return
+  try {
+    const r = await fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })
+    if (!r.ok) return
+    const j = await r.json()
+    if (j?.id && j.id !== BUILD_ID) mostrarAvisoVersion()
+  } catch { /* sin red: se reintenta luego */ }
+}
+function mostrarAvisoVersion() {
+  avisoVersionMostrado = true
+  const el = document.createElement('div')
+  el.className = 'update-banner'
+  el.innerHTML = `
+    <div class="ub-ico"><svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.13-9.36L23 10"/></svg></div>
+    <div class="ub-txt"><strong>Nueva versión disponible</strong><span>Actualiza para usar las últimas mejoras</span></div>
+    <button type="button" id="btnActualizarVersion">Actualizar</button>`
+  document.body.appendChild(el)
+  $('btnActualizarVersion').onclick = async () => {
+    $('btnActualizarVersion').disabled = true; $('btnActualizarVersion').textContent = 'Actualizando…'
+    try { await sincronizar() } catch {}          // primero se envía lo pendiente; los datos y la licencia no se tocan
+    await actualizarApp()
+  }
+}
+function vigilarVersion() {
+  setTimeout(revisarVersionNueva, 5000)
+  setInterval(revisarVersionNueva, 10 * 60 * 1000)
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') revisarVersionNueva() })
+  window.addEventListener('online', () => setTimeout(revisarVersionNueva, 2000))
+}
+
 async function actualizarApp() {
-  $('appVieja-msg').textContent = 'Buscando la versión nueva…'
+  if ($('appVieja-msg')) $('appVieja-msg').textContent = 'Buscando la versión nueva…'
   try {      // borra solo el caché de archivos de la app; los datos del negocio (IndexedDB) no se tocan
     const regs = (await navigator.serviceWorker?.getRegistrations?.()) || []
     for (const reg of regs) await reg.unregister()
@@ -464,6 +500,8 @@ function showPage(p) {
 function todaySales()  { return sales.filter(s => s.date === dateISO() && s.status !== 'void') }
 function sum(arr)      { return arr.reduce((a, x) => a + x.total, 0) }
 function stockBadge(p) { return p.stock === 0 ? '<span class="badge bad">Agotado</span>' : p.stock <= 5 ? '<span class="badge warn">Stock bajo</span>' : '<span class="badge ok">Disponible</span>' }
+// Número de transacción bajo el método de pago (solo si la venta lo tiene)
+const refTx = s => s.transferRef ? `<div class="ref-tx" title="N.º de transacción">${escH(s.transferRef)}</div>` : ''
 function methodBadge(m){ return m==='cash'?'<span class="badge ok">Efectivo</span>':m==='transfer'?'<span class="badge info">Transferencia</span>':'<span class="badge purple">Mixto</span>' }
 
 async function renderDashboard() {
@@ -499,7 +537,7 @@ async function renderDashboard() {
       <tr>
         <td class="td-muted">${s.time}</td>
         <td>${s.items.map(i => i.n + (i.qty>1?' ×'+i.qty:'')).join(', ')}</td>
-        <td>${methodBadge(s.method)}</td>
+        <td>${methodBadge(s.method)}${refTx(s)}</td>
         <td class="td-green">${money(s.total)}</td>
       </tr>`).join('')
     : '<tr><td colspan="4" class="empty">Sin ventas hoy.</td></tr>'
@@ -636,7 +674,11 @@ function setPayMethod(m) {
     <div id="changeRow" class="change-row" style="display:none">
       <span>Vuelto</span><strong id="changeAmt">CUP 0.00</strong>
     </div>`
-  : m === 'transfer' ? ''
+  : m === 'transfer' ? `
+    <div class="form-group">
+      <label class="field-label">N.º de transacción <span style="font-weight:400;color:var(--muted)">(opcional)</span></label>
+      <input class="field" id="transferRef" type="text" inputmode="text" autocapitalize="characters" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Números y letras, ej. 1234567890123 o AB12CD34">
+    </div>`
   : `
     <div class="form-group">
       <label class="field-label">Parte en transferencia (CUP)</label>
@@ -648,9 +690,15 @@ function setPayMethod(m) {
     </div>
     <div id="changeRow" class="change-row" style="display:none">
       <span>Vuelto</span><strong id="changeAmt">CUP 0.00</strong>
+    </div>
+    <div class="form-group">
+      <label class="field-label">N.º de transacción <span style="font-weight:400;color:var(--muted)">(opcional)</span></label>
+      <input class="field" id="transferRef" type="text" inputmode="numeric" maxlength="40" autocomplete="off" placeholder="Ej. 1234567890123">
     </div>`
   updateChange()
 }
+
+const limpiarRef = v => String(v ?? '').replace(/[^A-Za-z0-9._\/-]/g, '').slice(0, 40)   // letras, números y guiones; hasta 40 caracteres
 
 // Cálculo único de pago. En mixto la transferencia puede superar el total: el vuelto sale de (transferencia + efectivo − total).
 function calcPago(total, transfer, received) {
@@ -723,6 +771,7 @@ async function checkout() {
     negocio:NEGOCIO, date:dateISO(), time:nowTime(),
     items: cart.map(x => ({...x, producto_uid: products.find(p => p.id === x.id)?.uid})), total, method,
     cashAmount:cashDue, transferAmount:transfer, received, change,
+    transferRef: payMethod === 'cash' ? '' : limpiarRef($('transferRef')?.value),
     empleadoId:     emp?.id || null,
     empleado_uid:   emp?.uid || null,
     empleadoNombre: emp?.nombre || 'Empleado',
@@ -740,6 +789,7 @@ async function checkout() {
   cart = []
   if ($('received'))       $('received').value = ''
   if ($('transferAmount')) $('transferAmount').value = '0'
+  if ($('transferRef')) $('transferRef').value = ''
   renderAll()
 }
 
@@ -750,11 +800,13 @@ function showCobroModal(sale) {
   let grid = `
     <div class="cobro-box"><div class="cobro-box-label">Total cobrado</div><div class="cobro-box-val big">${money(sale.total)}</div></div>
     <div class="cobro-box"><div class="cobro-box-label">Método</div><div class="cobro-box-val">${sale.method==='cash'?'Efectivo':sale.method==='transfer'?'Transferencia':'Mixto'}</div></div>`
-  if (sale.cashAmount > 0) grid += `
+  if (sale.cashAmount > 0 || sale.received > 0) grid += `
     <div class="cobro-box"><div class="cobro-box-label">Efectivo recibido</div><div class="cobro-box-val">${money(sale.received)}</div></div>
     <div class="cobro-box"><div class="cobro-box-label">Vuelto</div><div class="cobro-box-val" style="color:var(--green)">${money(sale.change)}</div></div>`
   if (sale.transferAmount > 0) grid += `
     <div class="cobro-box"><div class="cobro-box-label">Transferencia</div><div class="cobro-box-val" style="color:var(--blue)">${money(sale.transferAmount)}</div></div>`
+  if (sale.transferRef) grid += `
+    <div class="cobro-box" style="grid-column:1/3"><div class="cobro-box-label">N.º de transacción</div><div class="cobro-box-val" style="font-size:15px;word-break:break-all">${escH(sale.transferRef)}</div></div>`
   $('cobroGrid').innerHTML = grid
   openModal('cobroModal')
 }
@@ -771,7 +823,7 @@ function renderEmployeeHistory() {
       <td class="td-muted">${s.time}</td>
       <td>${s.employee || '—'}</td>
       <td style="font-size:12px">${s.items.map(i => i.n + ' ×' + i.qty).join(', ')}</td>
-      <td>${methodBadge(s.method)}</td>
+      <td>${methodBadge(s.method)}${refTx(s)}</td>
       <td class="td-green">${money(s.total)}</td>
       <td>${s.status==='void'
         ? '<span class="badge bad">Anulada</span>'
@@ -881,7 +933,7 @@ function renderPurchases() {
   $('p-units').textContent     = units
   $('purchaseRows').innerHTML  = purchases.slice().reverse().map(p => `
     <tr>
-      <td class="td-muted">${p.date}</td><td class="td-strong">${p.invoice}</td><td>${p.supplier}</td>
+      <td class="td-muted">${p.date}</td><td class="td-strong">${p.invoice ? escH(p.invoice) : '<span class="td-muted">—</span>'}</td><td>${p.supplier}</td>
       <td style="font-size:12px">${p.lines.map(l => l.name + ' ×' + l.qty).join(', ')}</td>
       <td class="td-price">${money(p.total)}</td>
       <td><button class="ico-btn del" onclick="deletePurchase(${p.id})">Eliminar</button></td>
@@ -900,6 +952,17 @@ function openPurchase() {
   fillSelects(); renderPurchaseDraft(); openModal('purchaseModal')
 }
 
+// Al elegir un producto que ya existe se cargan su costo y su precio actuales: el precio solo cambia si TÚ lo cambias.
+function onPurchaseProductChange() {
+  const p = products.find(x => x.id === Number($('purchaseProduct').value))
+  if (!p) return
+  $('newPurchaseProduct').value = ''
+  $('purchaseCost').value = p.cost ?? ''
+  const pp = $('purchasePrice')
+  pp.disabled = false; pp.placeholder = 'Precio de venta'; pp.value = p.price ?? ''
+  if (p.cat && $('purchaseCategory')) $('purchaseCategory').value = p.cat
+}
+
 function setGlobalMargin(pct) {
   pct = parseFloat(String(pct).replace(',', '.'))
   if (!pct || pct <= 0) { toast('Porcentaje no válido', false); return }
@@ -908,11 +971,11 @@ function setGlobalMargin(pct) {
   if ($('globalMarginInput')) $('globalMarginInput').value = pct
   // Recalcular precio sugerido si hay costo escrito
   const cost = Number($('purchaseCost')?.value || 0)
-  if (cost > 0 && $('purchasePrice')) {
+  if (cost > 0 && $('purchasePrice') && !$('purchaseProduct')?.value) {      // con producto existente no se pisa su precio
     $('purchasePrice').value = (cost * (1 + pct / 100)).toFixed(2)
   }
   // Recalcular precios de todas las líneas del borrador
-  draftLines = draftLines.map(l => ({
+  draftLines = draftLines.map(l => l.keepPrice ? l : ({      // los productos existentes con su precio actual no se tocan
     ...l,
     margin: pct,
     price: Number((l.cost * (1 + pct / 100)).toFixed(2))
@@ -924,6 +987,7 @@ if (pp) { pp.disabled = false; pp.placeholder = 'Precio de venta' }
 }
 
 function suggestPurchasePrice() {
+  if ($('purchaseProduct')?.value) return          // producto existente: se conserva su precio actual
   const c = Number($('purchaseCost').value || 0)
   if (c > 0 && $('purchasePrice')) {
     $('purchasePrice').value = (c * (1 + globalMargin / 100)).toFixed(2)
@@ -939,6 +1003,7 @@ function updateDraftLineMargin(index, pct) {
   pct = Number(pct)
   if (!pct || pct <= 0) return
   if (draftLines[index]) {
+    draftLines[index].keepPrice = false
     draftLines[index].margin = pct
     draftLines[index].price  = Number((draftLines[index].cost * (1 + pct / 100)).toFixed(2))
     // Actualizar el campo de precio en el DOM sin re-renderizar todo
@@ -949,6 +1014,7 @@ function updateDraftLineMargin(index, pct) {
 
 function updateDraftLinePrice(index, newPrice) {
   if (draftLines[index]) {
+    draftLines[index].keepPrice = false
     draftLines[index].price = Number(newPrice) || 0
     // Recalcular el margen implícito para mostrarlo
     const cost = draftLines[index].cost
@@ -962,24 +1028,26 @@ function updateDraftLinePrice(index, newPrice) {
 
 function addPurchaseLine() {
   const id      = Number($('purchaseProduct').value)
-  const p       = products.find(x => x.id === id)
   const newName = $('newPurchaseProduct').value.trim()
+  // un nombre nuevo que ya existe es ese mismo producto: se trata como existente (conserva su precio)
+  const p       = products.find(x => x.id === id) || (newName ? products.find(x => x.n.toLowerCase() === newName.toLowerCase()) : null)
   const qty     = Number($('purchaseQty').value)
   const cost    = Number($('purchaseCost').value)
-  const price   = $('purchasePrice').value === ''
-    ? Number((cost * (1 + globalMargin / 100)).toFixed(2))
-    : Number($('purchasePrice').value)
+  const price   = $('purchasePrice').value !== ''
+    ? Number($('purchasePrice').value)
+    : (p ? Number(p.price) : Number((cost * (1 + globalMargin / 100)).toFixed(2)))
   if ((!p && !newName) || qty <= 0 || $('purchaseCost').value === '' || cost < 0 || price < 0) {
     toast('Completa producto, cantidad y costo', false); return
   }
   draftLines.push({
-    id: id || null,
+    id: p?.id || null,
     name: p?.n || newName,
     cat: p?.cat || $('purchaseCategory').value || 'Alimentos',
     qty, cost, price,
-    margin: globalMargin
+    margin: p && cost > 0 ? Number(((price / cost - 1) * 100).toFixed(1)) : globalMargin,
+    keepPrice: !!p && price === Number(p.price)      // existente y sin tocar el precio
   })
-  $('newPurchaseProduct').value = ''; $('purchaseQty').value = 1
+  $('purchaseProduct').value = ''; $('newPurchaseProduct').value = ''; $('purchaseQty').value = 1
   $('purchaseCost').value = ''; $('purchasePrice').value = ''
   renderPurchaseDraft()
 }
@@ -997,7 +1065,7 @@ function renderPurchaseDraft() {
         <button class="ico-btn del" onclick="removeDraftLine(${i})">Quitar</button>
       </div>
       <div style="font-size:12px;color:var(--muted);margin-bottom:8px">
-        ${l.qty} unid. · Costo: ${money(l.cost)} · Subtotal costo: ${money(l.qty * l.cost)}
+        ${l.qty} unid. · Costo: ${money(l.cost)} · Subtotal costo: ${money(l.qty * l.cost)}${l.keepPrice ? ' · <span style="color:var(--green);font-weight:600">Precio actual conservado</span>' : ''}
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <div style="display:flex;align-items:center;gap:4px">
@@ -1021,8 +1089,8 @@ function renderPurchaseDraft() {
 async function savePurchase() {
   const supplier = $('supplier').value.trim()
   const invoice  = $('invoice').value.trim()
-  if (!supplier || !invoice || !draftLines.length) {
-    toast('Completa proveedor, factura y artículos', false); return
+  if (!supplier || !draftLines.length) {
+    toast('Completa proveedor y artículos', false); return
   }
   for (const l of draftLines) {
     const p = l.id
@@ -1042,7 +1110,7 @@ async function savePurchase() {
     total: draftLines.reduce((a,l) => a + l.qty * l.cost, 0)
   }
   const fId = await db.facturas.add(purchase); purchase.id = fId; purchases.push(purchase)
-  await registrarAudit('Factura registrada', invoice + ' · ' + supplier)
+  await registrarAudit('Factura registrada', (invoice || 'sin número') + ' · ' + supplier)
   await encolarFactura(purchase)
   closeModal('purchaseModal'); fillSelects(); renderAll(); toast('Factura registrada — inventario actualizado')
 }
@@ -1050,7 +1118,7 @@ async function savePurchase() {
 async function deletePurchase(id) {
   const purchase = purchases.find(x => x.id === id)
   if (!purchase) return
-  if (!confirm('¿Eliminar la factura ' + purchase.invoice + '? Se descontará el stock de los productos que entró.')) return
+  if (!confirm('¿Eliminar la factura ' + (purchase.invoice || 'sin número') + '? Se descontará el stock de los productos que entró.')) return
   for (const l of purchase.lines) {
     const p = l.id
       ? products.find(x => x.id === l.id)
@@ -1076,6 +1144,7 @@ async function openSaleEdit(id) {
   editingSaleId = id; $('editReason').value = ''
   $('editTransfer').value = Number(sale.transferAmount ?? (sale.method==='transfer' ? sale.total : 0))
   $('editReceived').value = Number(sale.received ?? sale.cashAmount ?? 0)
+  $('editTransferRef').value = sale.transferRef || ''
   $('editSaleItems').innerHTML = sale.items.map((it,i) => `
     <div class="report-row" style="align-items:center;gap:12px">
       <span style="flex:1"><b>${it.n}</b><br><small style="color:var(--muted)">Precio: ${money(it.price)}</small></span>
@@ -1136,6 +1205,7 @@ async function saveSaleEdit() {
   }
   sale.changes = sale.changes || []; sale.changes.push(changeRecord)
   sale.items = newItems; sale.total = newTotal; sale.transferAmount = transfer
+  sale.transferRef = limpiarRef($('editTransferRef').value)
   sale.cashAmount = cashDue; sale.received = received; sale.change = change; sale.method = method
   await db.ventas.put(sale)
   await encolarVentaCorregida(sale, reason)
@@ -1201,7 +1271,7 @@ async function renderReports() {
     <tr>
       <td>${s.date}</td><td>${s.time}</td>
       <td>${s.items.map(i => i.n + ' x' + i.qty).join(', ')}</td>
-      <td>${s.method==='mixed'?'Mixto':s.method==='cash'?'Efectivo':'Transferencia'}</td>
+      <td>${s.method==='mixed'?'Mixto':s.method==='cash'?'Efectivo':'Transferencia'}${refTx(s)}</td>
       <td class="td-strong">${money(s.total)}</td>
     </tr>`).join('') || '<tr><td colspan="5" class="empty">Sin operaciones.</td></tr>'
   const cierres = (await db.cierres.where({ negocio: NEGOCIO }).toArray()).filter(c => c.estado !== 'reabierto')
@@ -1256,7 +1326,7 @@ function download(content, name, type) {
 function exportReport() {
   const ss   = periodSales()
   const rows = ['Fecha,Hora,Productos,Método,Total', ...ss.map(s =>
-    [s.date,s.time,'"'+s.items.map(i=>i.n+' x'+i.qty).join('; ')+'"',s.method,s.total].join(','))]
+    [s.date,s.time,'"'+s.items.map(i=>i.n+' x'+i.qty).join('; ')+'"',s.method,s.total,s.transferRef||''].join(','))]
   download(rows.join('\n'), 'reporte_ventas.csv', 'text/csv'); toast('Reporte exportado')
 }
 
@@ -1265,8 +1335,12 @@ async function loadConfig() {
   if (cfg) salaryPct = cfg.valor
 }
 
+const leerPct = v => Number(String(v ?? '').trim().replace(',', '.'))   // acepta 4.5 y 4,5
+
+function guardarPctManual() { return saveSalaryPct(leerPct(document.getElementById('config-sal-input').value)) }
+
 async function saveSalaryPct(pct) {
-  pct = Number(pct)
+  pct = Math.round(Number(pct) * 100) / 100        // admite 4.5, 4.25…
   if (!pct || pct <= 0 || pct > 100) { toast('Porcentaje no válido', false); return }
  if (!(await accionAdmin('config_salario', { valor: pct }, 'Cambiar el porcentaje de salario'))) return
   const cfg = await db.config.where({ clave: 'salaryPct' }).first()
@@ -1282,10 +1356,11 @@ function renderConfigSalarios() {
   const el = $('config-sal-pct'); if (!el) return
   el.textContent = salaryPct + '%'
   const input = $('config-sal-input'); if (input) input.value = salaryPct
+  document.querySelectorAll('[data-pct]').forEach(b => b.classList.toggle('pct-on', Number(b.dataset.pct) === Number(salaryPct)))
 }
 
 function calcSalary(total) {
-  return Math.round(total * (salaryPct / 100))
+  return Math.round(total * salaryPct) / 100        // al centavo: con 4.5% no se pierde la fracción
 }
 
 // ── Cierre del día (opción B) ─────────────────────────────────────────────
@@ -1549,11 +1624,11 @@ async function csvDeCierre(c) {
     ['Ventas', c.cantidadVentas], ['Total vendido', Number(c.totalVentas).toFixed(2)],
     ['Efectivo', Number(c.desglose?.cash || 0).toFixed(2)], ['Transferencias', Number(c.desglose?.transfer || 0).toFixed(2)],
     ['Porcentaje salario', c.pctSalario ?? ''], ['Salario', Number(c.salario).toFixed(2)], [],
-    ['Hora', 'Productos', 'Metodo', 'Efectivo', 'Transferencia', 'Vuelto', 'Total', 'Estado']
+    ['Hora', 'Productos', 'Metodo', 'Efectivo', 'Transferencia', 'N. transaccion', 'Vuelto', 'Total', 'Estado']
   ]
   for (const v of ventas) filas.push([v.time, (v.items || []).map(i => i.n + ' x' + i.qty).join(' | '),
     v.method === 'cash' ? 'Efectivo' : v.method === 'transfer' ? 'Transferencia' : 'Mixto',
-    Number(v.cashAmount ?? 0).toFixed(2), Number(v.transferAmount ?? 0).toFixed(2), Number(v.change ?? 0).toFixed(2),
+    Number(v.cashAmount ?? 0).toFixed(2), Number(v.transferAmount ?? 0).toFixed(2), v.transferRef || '', Number(v.change ?? 0).toFixed(2),
     Number(v.total).toFixed(2), v.status === 'void' ? 'Anulada' : 'Activa'])
   return filas.map(csvFila).join('\r\n')
 }
@@ -1714,14 +1789,14 @@ Object.assign(window, {
   openSaleEdit, updateEditSaleTotals, saveSaleEdit, showSaleChange,
   submitIssue, resolveIssue,
   openPurchase, addPurchaseLine, suggestPurchasePrice, savePurchase, deletePurchase,
-  setGlobalMargin, removeDraftLine, updateDraftLineMargin, updateDraftLinePrice,
+  setGlobalMargin, onPurchaseProductChange, removeDraftLine, updateDraftLineMargin, updateDraftLinePrice,
   renderInventory, renderReports, renderIssues,
   openClose, calcDifference, exportClose, exportReport,
   openEmpleadoModal, saveEmpleado, toggleEmpleado, deleteEmpleado, renderEmpleados,
   setSaleCat, renderCierres, verCierreAdmin, descargarCierre, descargarCierresFiltrados,
   sincronizarAhora,
   openCierreDia, confirmarCierreDia, verUltimoCierre, solicitarReapertura, reabrirCierre, renderMisSalarios,
-  saveSalaryPct, renderConfigSalarios,
+  saveSalaryPct, guardarPctManual, renderConfigSalarios,
   pinConfirmar, cambiarPinAdmin, actualizarApp, guardarConfigInicial, setupModo, reunirDispositivo, renderDispositivos, autorizarEsteDispositivo, generarCodigoUnion, revocarDispositivo,
 })
 
@@ -1762,6 +1837,7 @@ Object.assign(window, {
   $('syncBtn')?.addEventListener('click', sincronizarAhora)
   setTimeout(() => sincronizar(), 1500)
   setInterval(() => { if (navigator.onLine) sincronizar() }, 30000)
+  vigilarVersion()
 })()
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
