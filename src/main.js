@@ -4,6 +4,7 @@ import { NEGOCIO, PIN_ADMIN, loginEmployee, getEmployee, logout } from './auth.j
 import { getConfig, setConfig, fijarPinAdmin } from './db.js'
 import { encolar, encolarProducto, encolarEmpleado, encolarVenta, encolarVentaCorregida, encolarFactura, encolarConfig, encolarIncidencia, encolarIncidenciaResuelta, encolarCierreReabrir, sincronizar, iniciarDispositivo, alCambiarDatos, alConflicto, reintentarFallidos, actualizarIndicador, dispositivosApi, guardarDispositivo, estadoDispositivo, alNoAutorizado, alAppDesactualizada, empleadoPayload } from './sync.js'
 import { hashPin, nuevoSalt } from './pin.js'
+import { URL_BASE, SUFIJO_FLUJO, HEADER_NOMBRE, HEADER_VALOR } from './entorno.js'
 
 const CATS = ['Alimentos','Bebidas','Lácteos','Cárnicos','Aseo','Limpieza','Dulcería','Café','Bazar']
 
