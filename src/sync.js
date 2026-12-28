@@ -789,13 +789,13 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
       if (protegidos.has(r.uid)) continue
       let local = await db.facturas.where('uid').equals(r.uid).first()
       const invRemota = SIN_NUMERO.test(String(r.invoice || '')) ? '' : (r.invoice || '')
-      if (!local && invRemota) local = await db.facturas.where('negocio').equals(negocio_id).filter(f => f.invoice === invRemota && f.supplier === limpiar(r.supplier)).first()   // sin número no se puede emparejar por número
+      if (!local && invRemota) local = await db.facturas.where('negocio').equals(negocio_id).filter(f => !f.v2 && f.invoice === invRemota && f.supplier === limpiar(r.supplier)).first()   // sin número no se puede emparejar por número
       if (r.deleted_at) {
         if (local) { await db.facturas.delete(local.id); n++ }
         continue
       }
       const factura = {
-        negocio: negocio_id, uid: r.uid, date: r.fecha, supplier: limpiar(r.supplier), invoice: limpiar(invRemota),
+        negocio: negocio_id, uid: r.uid, date: r.fecha, v2: 1, supplier: limpiar(r.supplier), invoice: limpiar(invRemota),
         total: Number(r.total),
         lines: (r.lines || []).map(l => {
           const p = prodPorUid.get(l.producto_uid)
