@@ -1104,6 +1104,11 @@ async function savePurchase() {
   if (!supplier || !draftLines.length) {
     toast('Completa proveedor y artículos', false); return
   }
+  const clave = t => t.trim().toLowerCase()
+  if (invoice && (await db.facturas.where('negocio').equals(NEGOCIO)
+      .filter(f => clave(f.invoice || '') === clave(invoice) && clave(f.supplier) === clave(supplier)).count())) {
+    toast('Ese proveedor ya tiene una factura con ese número', false); return
+  }
   for (const l of draftLines) {
     const p = l.id
       ? products.find(x => x.id === l.id)
@@ -1116,7 +1121,7 @@ async function savePurchase() {
     }
   }
   const purchase = {
-    uid: crypto.randomUUID(),
+    uid: crypto.randomUUID(), v2: 1,
     negocio:NEGOCIO, date:$('purchaseDate').value||dateISO(), supplier, invoice,
     lines: draftLines.map(x => ({...x})),
     total: draftLines.reduce((a,l) => a + l.qty * l.cost, 0)
