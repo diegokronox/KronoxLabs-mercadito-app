@@ -8,7 +8,7 @@ const URL_BASE_DEFECTO = URL_BASE
 const TIMEOUT_MS       = 20000
 const TAM_LOTE         = 50
 const MAX_INTENTOS     = 25      // respuestas de error del servidor antes de dar la operación por fallida
-export const APP_VERSION = '2026.12.18-f2bc'   // viaja en cada operación y queda en sync_ops.app_version
+export const APP_VERSION = '2026.12.28-stock'   // viaja en cada operación y queda en sync_ops.app_version
 
 // Operaciones que cambian stock: mientras haya alguna pendiente (o fallida) en este dispositivo,
 // la bajada NO pisa el stock local (el servidor aún no la ha contado).
@@ -240,6 +240,11 @@ export async function iniciarDispositivo() {
   // Dispositivos ya activos: su catálogo ya está en el servidor; no se vuelve a sembrar ni a reconciliar.
   if (yaMigrado && !(await getConfig('siembra_catalogo'))) await setConfig('siembra_catalogo', 'previa')
   await encolarIncidenciasSinEnviar(id)
+  // Reparación única: volver a bajar todo para corregir stock desfasado
+  if (!(await getConfig('reparacion_cursor_v1'))) {
+    await setConfig('sync_cursor', 0)
+    await setConfig('reparacion_cursor_v1', '1')
+  }
   return id
 }
 
@@ -666,6 +671,7 @@ export async function bajarCambios(negocio_id) {
   let cursor = Number(await getConfig('sync_cursor')) || 0
   let cambios = 0
   bajadaCompleta = false
+  let congelado = false      // si se omitió algo, el cursor no avanza para volver a pedirlo
   for (let pagina = 0; pagina < 50; pagina++) {
     const r = await llamar('sync-pull', { negocio_id, since: cursor, limit: 500 })
     if (!r.ok || r.json?.ok !== true) {
@@ -678,7 +684,9 @@ export async function bajarCambios(negocio_id) {
     const { uids, stockPendiente } = await pendientesLocales(negocio_id)
     cambios += await aplicarPagina(negocio_id, j, uids, stockPendiente)
     cursor = Number(j.max_seq) || cursor
-    await setConfig('sync_cursor', cursor)
+    const filas = [j.productos, j.empleados, j.ventas, j.facturas, j.cierres, j.incidencias].flat().filter(Boolean)
+    congelado ||= filas.some(r => uids.has(r.uid)) || (stockPendiente && !!j.productos?.length)
+    if (!congelado) await setConfig('sync_cursor', cursor)
     bajadaCompleta = !j.has_more
     if (!j.has_more) break
   }
@@ -781,13 +789,13 @@ async function aplicarPagina(negocio_id, j, protegidos, stockPendiente) {
       if (protegidos.has(r.uid)) continue
       let local = await db.facturas.where('uid').equals(r.uid).first()
       const invRemota = SIN_NUMERO.test(String(r.invoice || '')) ? '' : (r.invoice || '')
-      if (!local && invRemota) local = await db.facturas.where('negocio').equals(negocio_id).filter(f => f.invoice === invRemota).first()   // sin número no se puede emparejar por número
+      if (!local && invRemota) local = await db.facturas.where('negocio').equals(negocio_id).filter(f => !f.v2 && f.invoice === invRemota && f.supplier === limpiar(r.supplier)).first()   // sin número no se puede emparejar por número
       if (r.deleted_at) {
         if (local) { await db.facturas.delete(local.id); n++ }
         continue
       }
       const factura = {
-        negocio: negocio_id, uid: r.uid, date: r.fecha, supplier: limpiar(r.supplier), invoice: limpiar(invRemota),
+        negocio: negocio_id, uid: r.uid, date: r.fecha, v2: 1, supplier: limpiar(r.supplier), invoice: limpiar(invRemota),
         total: Number(r.total),
         lines: (r.lines || []).map(l => {
           const p = prodPorUid.get(l.producto_uid)
