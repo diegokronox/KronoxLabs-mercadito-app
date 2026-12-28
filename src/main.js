@@ -45,6 +45,15 @@ const dateISO = () => { const d = new Date(); return d.getFullYear() + '-' + Str
 const nowTime = () => new Date().toLocaleTimeString('es', {hour:'2-digit', minute:'2-digit'})
 const stamp   = () => new Date().toLocaleString('es')
 
+// Suma o resta sobre el valor guardado en la base local (no sobre la copia en pantalla)
+async function moverStock(id, delta, extra = {}) {
+  if (id == null) return
+  await db.productos.where(':id').equals(id).modify(r => { r.stock += delta; Object.assign(r, extra) })
+  const p = products.find(x => x.id === id), fila = await db.productos.get(id)
+  if (p && fila) Object.assign(p, fila)
+}
+let stockAlAbrir = 0
+
 async function cargarDatos() {
   products  = await db.productos.where('negocio').equals(NEGOCIO).toArray()
   sales     = await db.ventas.where('negocio').equals(NEGOCIO).toArray()
@@ -499,7 +508,7 @@ function showPage(p) {
 
 function todaySales()  { return sales.filter(s => s.date === dateISO() && s.status !== 'void') }
 function sum(arr)      { return arr.reduce((a, x) => a + x.total, 0) }
-function stockBadge(p) { return p.stock === 0 ? '<span class="badge bad">Agotado</span>' : p.stock <= 5 ? '<span class="badge warn">Stock bajo</span>' : '<span class="badge ok">Disponible</span>' }
+function stockBadge(p) { return p.stock < 0 ? '<span class="badge bad">Faltante: revisar</span>' : p.stock === 0 ? '<span class="badge bad">Agotado</span>' : p.stock <= 5 ? '<span class="badge warn">Stock bajo</span>' : '<span class="badge ok">Disponible</span>' }
 // Número de transacción bajo el método de pago (solo si la venta lo tiene)
 const refTx = s => s.transferRef ? `<div class="ref-tx" title="N.º de transacción">${escH(s.transferRef)}</div>` : ''
 function methodBadge(m){ return m==='cash'?'<span class="badge ok">Efectivo</span>':m==='transfer'?'<span class="badge info">Transferencia</span>':'<span class="badge purple">Mixto</span>' }
@@ -514,7 +523,7 @@ async function renderDashboard() {
   $('a-transfer').textContent = money(transfer)
   $('a-products').textContent = products.length
   $('a-issues').textContent   = issues.filter(i => i.status === 'open').length
-  $('a-stockvalue').textContent = money(products.reduce((a,p) => a + p.cost * p.stock, 0))
+  $('a-stockvalue').textContent = money(products.reduce((a,p) => a + p.cost * Math.max(0, p.stock), 0))
   const cierresHoy = (await db.cierres.where({ negocio: NEGOCIO, fecha: dateISO() }).toArray()).filter(c => c.estado !== 'reabierto')
   const empleadosActivos = await db.empleados.where({ negocio: NEGOCIO, activo: 1 }).toArray()
   const salHoy     = cierresHoy.reduce((a, c) => a + c.salario, 0)
@@ -545,7 +554,7 @@ async function renderDashboard() {
   $('alerts').innerHTML = alerts.length
     ? alerts.map(p => `
       <div class="report-row">
-        <div><b style="font-size:13px">${p.n}</b><br><small style="color:var(--muted)">${p.stock===0?'Sin existencias':p.stock+' unidades'}${p.expiry&&p.expiry<=dateISO()?' · Revisar caducidad':''}</small></div>
+        <div><b style="font-size:13px">${p.n}</b><br><small style="color:var(--muted)">${p.stock<0?'Faltan '+(-p.stock)+' por revisar':p.stock===0?'Sin existencias':p.stock+' unidades'}${p.expiry&&p.expiry<=dateISO()?' · Revisar caducidad':''}</small></div>
         ${stockBadge(p)}
       </div>`).join('')
     : '<div class="empty">Sin alertas de inventario.</div>'
@@ -585,6 +594,7 @@ function openProduct(id) {
   $('prodPrice').value  = p?.price  ?? ''
   $('prodCost').value   = p?.cost   ?? ''
   $('prodStock').value  = p?.stock  ?? 0
+  stockAlAbrir = p?.stock ?? 0
   $('prodExpiry').value = p?.expiry || ''
   openModal('productModal')
 }
@@ -594,11 +604,13 @@ async function saveProduct() {
   const n     = $('prodName').value.trim()
   const price = Number($('prodPrice').value)
   const cost  = Number($('prodCost').value)
-  const stock = Number($('prodStock').value)
-  if (!n || $('prodPrice').value === '' || price < 0 || cost < 0 || stock < 0) {
+  const escrito = Number($('prodStock').value)
+  if (!n || $('prodPrice').value === '' || price < 0 || cost < 0 || (escrito < 0 && !(id && escrito === stockAlAbrir))) {
     toast('Revisa los campos obligatorios', false); return
   }
-  const prev = id ? products.find(x => x.id === id) : null
+  const prev = id ? await db.productos.get(id) : null
+  // Solo cuenta lo que la persona cambió en el formulario
+  const stock = prev ? prev.stock + (escrito - stockAlAbrir) : escrito
   const p = {negocio:NEGOCIO, uid: prev?.uid || crypto.randomUUID(), n, cat:$('prodCat').value, price, cost, stock, expiry:$('prodExpiry').value, cat_ver: prev?.cat_ver}
   if (id) {
     p.id = id; await db.productos.put(p)
@@ -781,7 +793,7 @@ async function checkout() {
   const id = await db.ventas.add(sale); sale.id = id; sales.push(sale)
   for (const it of cart) {
     const p = products.find(x => x.id === it.id)
-    p.stock -= it.qty; await db.productos.put(p)
+    await moverStock(p.id, -it.qty)
   }
   await registrarAudit('Venta registrada', money(total) + ' · ' + sale.employee)
   await encolarVenta(sale)
@@ -1096,7 +1108,7 @@ async function savePurchase() {
     const p = l.id
       ? products.find(x => x.id === l.id)
       : products.find(x => x.n.toLowerCase() === l.name.toLowerCase())
-    if (p) { p.stock += l.qty; p.cost = l.cost; p.price = l.price; await db.productos.put(p); l.producto_uid = p.uid }
+    if (p) { await moverStock(p.id, l.qty, { cost: l.cost, price: l.price }); l.producto_uid = p.uid }
     else {
       const np = {negocio:NEGOCIO, uid: crypto.randomUUID(), n:l.name, cat:l.cat||'Alimentos', price:l.price, cost:l.cost, stock:l.qty, expiry:''}
       const newId = await db.productos.add(np); np.id = newId; products.push(np)
@@ -1123,10 +1135,7 @@ async function deletePurchase(id) {
     const p = l.id
       ? products.find(x => x.id === l.id)
       : products.find(x => x.n.toLowerCase() === l.name.toLowerCase())
-    if (p) {
-      p.stock = Math.max(0, p.stock - l.qty)
-      await db.productos.put(p)
-    }
+    if (p) await moverStock(p.id, -l.qty)
   }
   await encolarFactura(purchase, 'eliminar')
   await db.facturas.delete(id)
@@ -1187,15 +1196,15 @@ async function saveSaleEdit() {
   const transfer = pg.transferAplicada, cashDue = Number((newTotal - transfer).toFixed(2)), received = pg.received
   if (!newItems.length) { toast('La venta debe tener al menos un producto', false); return }
   if (pg.faltante > 0.001) { toast('El pago no cubre el total. Faltan ' + money(pg.faltante), false); return }
-  oldItems.forEach(it => { const p = products.find(x => x.id === it.id); if (p) p.stock += it.qty })
-  for (const it of newItems) {
-    const p = products.find(x => x.id === it.id)
-    if (!p || p.stock < it.qty) {
-      oldItems.forEach(o => { const pp = products.find(x => x.id === o.id); if (pp) pp.stock -= o.qty })
-      toast('Stock insuficiente: ' + it.n, false); return
-    }
+  // Diferencia por producto: + devuelve al inventario, - saca más
+  const neto = new Map()
+  oldItems.forEach(it => neto.set(it.id, (neto.get(it.id) || 0) + it.qty))
+  newItems.forEach(it => neto.set(it.id, (neto.get(it.id) || 0) - it.qty))
+  for (const [pid, d] of neto) {
+    const p = products.find(x => x.id === pid)
+    if (d < 0 && (!p || p.stock < -d)) { toast('Stock insuficiente: ' + (p?.n || 'producto'), false); return }
   }
-  for (const it of newItems) { const p = products.find(x => x.id === it.id); p.stock -= it.qty; await db.productos.put(p) }
+  for (const [pid, d] of neto) if (d) await moverStock(pid, d)
   const change = pg.change
   const method = transfer > 0 ? (cashDue > 0 || received > 0 ? 'mixed' : 'transfer') : 'cash'
   const changeRecord = {
